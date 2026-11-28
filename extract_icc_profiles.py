@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
-"""Extract complete ICC profiles from a user-mode minidump (.DMP) file.
-
-Profiles are written to the current working directory as 1.icc, 2.icc, ...
-"""
+"""Extract complete ICC profiles from a user-mode minidump (.DMP) file."""
 import argparse
 import hashlib
 import mmap
+import re
 import struct
 import sys
 
@@ -15,6 +13,9 @@ HEADER_SIZE = 128
 SIG_OFFSET = 36  # 'acsp' signature offset within the header
 MAX_PROFILE_SIZE = 256 * 1024 * 1024
 MAX_TAGS = 1000
+# NDP.view profile records in the dump place the 12-byte ID before the ICC data.
+PROFILE_ID_DISTANCE = 136
+PROFILE_ID_PATTERN = re.compile(rb"C\d{5}_MI_00")
 
 
 def validate(buf, start, file_size):
@@ -48,13 +49,83 @@ def validate(buf, start, file_size):
     return size
 
 
+def profile_identifier(buf, start):
+    """Return an NDP.view profile ID stored immediately before an ICC profile."""
+    identifier_start = start - PROFILE_ID_DISTANCE
+    if identifier_start < 0:
+        return None
+    identifier = bytes(buf[identifier_start:identifier_start + 12])
+    if PROFILE_ID_PATTERN.fullmatch(identifier):
+        return identifier.decode("ascii")
+    return None
+
+
+def profile_description(data):
+    """Read the ICC profile description from its `desc` tag."""
+    if len(data) < HEADER_SIZE + 4:
+        return ""
+    tag_count = struct.unpack_from(">I", data, HEADER_SIZE)[0]
+    if tag_count > MAX_TAGS or HEADER_SIZE + 4 + 12 * tag_count > len(data):
+        return ""
+
+    for i in range(tag_count):
+        signature, offset, size = struct.unpack_from(
+            ">4sII", data, HEADER_SIZE + 4 + 12 * i
+        )
+        if signature != b"desc" or offset + size > len(data):
+            continue
+        tag = data[offset:offset + size]
+        if tag[:4] == b"mluc" and len(tag) >= 28:
+            count, record_size = struct.unpack_from(">II", tag, 8)
+            if count == 0 or record_size < 12 or 16 + count * record_size > len(tag):
+                continue
+            for record in range(count):
+                record_offset = 16 + record * record_size
+                text_size, text_offset = struct.unpack_from(
+                    ">II", tag, record_offset + 4
+                )
+                if text_size % 2 or text_offset + text_size > len(tag):
+                    continue
+                description = tag[text_offset:text_offset + text_size].decode(
+                    "utf-16-be", errors="replace"
+                ).strip("\0")
+                if description:
+                    return description
+        elif tag[:4] == b"desc" and len(tag) >= 12:
+            text_size = struct.unpack_from(">I", tag, 8)[0]
+            if text_size and 12 + text_size <= len(tag):
+                return tag[12:12 + text_size].split(b"\0", 1)[0].decode(
+                    "latin-1", errors="replace"
+                )
+    return ""
+
+
+def profile_filename(data, identifier=None, digest=None):
+    """Choose a stable filename from an NDP.view ID or the ICC description."""
+    if identifier:
+        return f"{identifier}.icc"
+
+    if digest is None:
+        digest = hashlib.sha256(data).digest()
+    description = profile_description(data)
+    device = re.match(r"Device:\s*(C\d{5})(?:-\d+)?\b", description)
+    if device:
+        return f"{device.group(1)}_MI_00.icc"
+
+    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", description).strip("._-")
+    if stem:
+        return f"{stem[:100]}.icc"
+    return f"profile-{digest.hex()[:12]}.icc"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dmp", help="path to the DMP file")
     args = ap.parse_args()
 
-    count = 0
-    seen = set()
+    profiles = {}
+    used_names = {}
+    written = 0
     with open(args.dmp, "rb") as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
             file_size = len(buf)
@@ -65,8 +136,7 @@ def main():
                 if size:
                     data = bytes(buf[start:start + size])
                     digest = hashlib.sha256(data).digest()
-                    if digest not in seen:
-                        seen.add(digest)
+                    if digest not in profiles:
                         result = iccdev.validate_profile(data)
                         if result.status not in (
                             iccdev.ValidationStatus.OK,
@@ -76,19 +146,36 @@ def main():
                                 f"skipped offset 0x{start:x} ({size} bytes): "
                                 f"{result.status.name}"
                             )
-                            pos = buf.find(b"acsp", pos + 1)
-                            continue
-                        count += 1
-                        name = f"{count}.icc"
-                        with open(name, "wb") as out:
-                            out.write(data)
-                        print(
-                            f"{name}: offset 0x{start:x}, {size} bytes, "
-                            f"{result.status.name}"
+                            profiles[digest] = (None, set())
+                        else:
+                            profiles[digest] = (result.status, set())
+                    status, names = profiles[digest]
+                    if status is not None:
+                        name = profile_filename(
+                            data, profile_identifier(buf, start), digest
                         )
+                        if name not in names:
+                            base_name = name
+                            suffix = digest.hex()
+                            while name in used_names and used_names[name] != digest:
+                                name = f"{base_name[:-4]}-{suffix}.icc"
+                                suffix += "-2"
+                            if name not in used_names:
+                                used_names[name] = digest
+                                names.add(name)
+                                with open(name, "wb") as out:
+                                    out.write(data)
+                                written += 1
+                                print(
+                                    f"{name}: offset 0x{start:x}, {size} bytes, "
+                                    f"{status.name}"
+                                )
+                            else:
+                                names.add(name)
                 pos = buf.find(b"acsp", pos + 1)
-    print(f"{count} profile(s) extracted")
-    return 0 if count else 1
+
+    print(f"{written} profile file(s) written")
+    return 0 if written else 1
 
 
 if __name__ == "__main__":
