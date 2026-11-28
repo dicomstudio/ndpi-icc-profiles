@@ -1,0 +1,20 @@
+[project]
+name = "ndpi-icc-profiles"
+version = "0.1.0"
+description = "Extract ICC profiles from user-mode minidumps"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+dependencies = [
+    "iccdev>=2.3.2.5",
+]
+
+[project.scripts]
+extract-icc-profiles = "extract_icc_profiles:main"
+
+[tool.poetry]
+packages = [{ include = "extract_icc_profiles.py" }]
+
+[build-system]
+requires = ["poetry-core>=2.0.0,<3.0.0"]
+build-backend = "poetry.core.masonry.api"
