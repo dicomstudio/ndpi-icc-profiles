@@ -4,7 +4,7 @@ import struct
 import tempfile
 import unittest
 
-from ndpi_signature import _signature, find_signatures, repair
+from tiff2ndpi import _signature, find_signatures, repair
 
 
 class SignatureTests(unittest.TestCase):

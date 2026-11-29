@@ -71,7 +71,7 @@ JPEG bytes selected using the restart offsets in tag 65426. It is not a
 checksum of the complete image. To recalculate it without changing the input:
 
 ```powershell
-python .\ndpi_signature.py .\copy.ndpi .\copy-repaired.ndpi
+poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi
 ```
 
 The output must not already exist. The script copies the file and changes
