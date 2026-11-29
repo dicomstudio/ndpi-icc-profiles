@@ -26,3 +26,19 @@ The script checks the ICC header, preserves each filename, and writes a
 `py3-none-any` wheel. Use `--force` to replace an existing wheel. The default
 wheel metadata does not declare a license; pass `--license` only when you know
 the correct license label.
+
+### Set a TIFF tag
+
+The local `tiff-set-tag.py` script sets existing scalar integer tags in
+every directory of a TIFF or NDPI file. For example:
+
+```powershell
+python .\tiff-set-tag.py .\slide.ndpi 65428 0
+```
+
+The file is modified in place; make a backup first. Values may be decimal or
+prefixed with `0x` for hexadecimal. Directories without the tag are reported
+and left unchanged; the tool does not add tags. It validates the directory
+chain and matching tag types before writing. Tag 65428 is an unsigned
+32-bit integer in the inspected NDPI samples.
+
