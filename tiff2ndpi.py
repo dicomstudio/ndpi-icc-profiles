@@ -182,8 +182,17 @@ def _restart_offsets(stream: BinaryIO, start: int, length: int, file_size: int,
     return offsets
 
 
+def _encode_model(model: str) -> bytes:
+    if "\0" in model:
+        raise ValueError("Model must not contain NUL characters")
+    try:
+        return model.encode("ascii") + b"\0"
+    except UnicodeEncodeError as error:
+        raise ValueError("Model must contain only ASCII characters") from error
+
+
 def _add_missing_signature(
-    source: BinaryIO, output_path: Path, force: bool = False
+    source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0"
 ) -> Tuple[int, None, int]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -245,11 +254,13 @@ def _add_missing_signature(
     index_data = b"" if 65426 in tags else struct.pack(f"<{len(offsets)}I", *offsets)
     resolution_offset = index_offset + len(index_data)
     resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
-    directory_offset = resolution_offset + len(resolution_data)
+    model_offset = resolution_offset + len(resolution_data)
+    directory_offset = model_offset + len(model)
     new_entries = [
         entry for entry in entries
-        if entry[0] not in (282, 283, 296, 65421)
+        if entry[0] not in (272, 282, 283, 296, 65421)
     ]
+    new_entries.append((272, 2, len(model), model_offset))
     new_entries.append((282, 5, 1, resolution_offset))
     new_entries.append((283, 5, 1, resolution_offset + 8))
     new_entries.append((296, 3, 1, 3))
@@ -284,6 +295,7 @@ def _add_missing_signature(
                 output.write(b"\0")
             output.write(index_data)
             output.write(resolution_data)
+            output.write(model)
             output.write(struct.pack("<H", len(new_entries)))
             for entry in new_entries:
                 output.write(struct.pack("<HHII", *entry))
@@ -306,15 +318,18 @@ def _add_missing_signature(
 
 
 def repair(
-    input_path: Path, output_path: Path, force: bool = False
+    input_path: Path, output_path: Path, force: bool = False, model: str = "NONE"
 ) -> List[Tuple[int, Optional[int], int]]:
     """Copy the input to a new file, adding or replacing image signatures."""
+    model_data = _encode_model(model)
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Input and output paths must be different")
     with input_path.open("rb") as source:
         signatures = find_signatures(source, require_signatures=False)
         if not signatures:
-            return [_add_missing_signature(source, output_path, force)]
+            return [_add_missing_signature(
+                source, output_path, force=force, model=model_data
+            )]
         source.seek(0)
         temporary = None
         if force:
@@ -352,9 +367,12 @@ def main() -> None:
     parser.add_argument(
         "--force", action="store_true", help="replace an existing output file"
     )
+    parser.add_argument(
+        "--model", default="NONE", help="ASCII Model tag value (default: NONE)"
+    )
     args = parser.parse_args()
     try:
-        signatures = repair(args.input, args.output, force=args.force)
+        signatures = repair(args.input, args.output, force=args.force, model=args.model)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
     for offset, old, new in signatures:

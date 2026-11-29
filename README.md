@@ -98,8 +98,9 @@ JPEG data or restart tables.
 
 When adding tags to a generated TIFF, the script also writes tag 65421 as a
 single FLOAT value of 1.0 (SourceLens/magnification).
-It also adds XResolution and YResolution as 1/1 RATIONAL values and sets
-ResolutionUnit to inches.
+It adds Model (tag 272) as an ASCII string, defaulting to `NONE`; use
+`--model VALUE` to specify another ASCII value. It also adds XResolution and
+YResolution as 1/1 RATIONAL values and sets ResolutionUnit to inches.
 
 In NDP.view2 2.10.0.18 (executable SHA-256
 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),

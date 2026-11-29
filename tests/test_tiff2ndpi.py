@@ -89,6 +89,7 @@ class SignatureTests(unittest.TestCase):
             with Image.open(source) as before, Image.open(target) as after:
                 self.assertEqual(after.size, before.size)
                 self.assertEqual(after.convert("RGB").getextrema(), ((0, 0),) * 3)
+                self.assertEqual(after.tag_v2[272], "NONE")
                 self.assertEqual(after.tag_v2[65428], signatures[0][2])
                 self.assertEqual(after.tag_v2[65421], 1.0)
                 self.assertEqual(after.tag_v2[282], 1.0)
@@ -99,6 +100,40 @@ class SignatureTests(unittest.TestCase):
                 self.assertEqual(after.tag_v2[279], before.tag_v2[279])
                 start, length = before.tag_v2[273][0], before.tag_v2[279][0]
                 self.assertEqual(output[start:start + length], original[start:start + length])
+
+            model_target = Path(temp) / "model.ndpi"
+            model_result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                 str(model_target), "--model", "Scanner X"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(model_result.returncode, 0, model_result.stderr)
+            model_data = model_target.read_bytes()
+            directory = struct.unpack_from("<I", model_data, 4)[0]
+            count = struct.unpack_from("<H", model_data, directory)[0]
+            model_entry = next(
+                struct.unpack_from("<HHII", model_data, directory + 2 + 12 * index)
+                for index in range(count)
+                if struct.unpack_from("<H", model_data, directory + 2 + 12 * index)[0] == 272
+            )
+            self.assertEqual(model_entry[:3], (272, 2, len(b"Scanner X\0")))
+            self.assertEqual(
+                model_data[model_entry[3]:model_entry[3] + model_entry[2]],
+                b"Scanner X\0",
+            )
+            with Image.open(model_target) as image:
+                self.assertEqual(image.tag_v2[272], "Scanner X")
+
+            invalid_target = Path(temp) / "non-ascii.ndpi"
+            invalid_result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                 str(invalid_target), "--model", "Modèle"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(invalid_result.returncode, 0)
+            self.assertIn("ASCII", invalid_result.stderr)
+            self.assertFalse(invalid_target.exists())
+
             with self.assertRaises(FileExistsError):
                 repair(source, target)
 
