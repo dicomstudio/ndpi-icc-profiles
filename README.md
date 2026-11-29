@@ -42,3 +42,41 @@ and left unchanged; the tool does not add tags. It validates the directory
 chain and matching tag types before writing. Tag 65428 is an unsigned
 32-bit integer in the inspected NDPI samples.
 
+### Repair an NDPI image signature
+
+The NDP.view2 investigation was undertaken to support interoperability with
+independently developed software, in the context of Article L122-6-1 of the
+French Intellectual Property Code. The article sets conditions and limits on
+software analysis and the use of information obtained; its applicability
+depends on the circumstances.
+
+For the supported NDPI layout, tag 65428 is an image signature derived from
+JPEG bytes selected using the restart offsets in tag 65426. It is not a
+checksum of the complete image. To recalculate it without changing the input:
+
+```powershell
+python .\ndpi_signature.py .\copy.ndpi .\copy-repaired.ndpi
+```
+
+The output must not already exist. The script copies the file and changes
+only the existing tag 65428 values; directories without that tag are skipped.
+It supports little-endian files smaller than 4 GiB with scalar LONG strip
+offset and size tags and at least six LONG restart offsets per signed
+directory. It rejects 64-bit restart-offset tables and other unsupported
+layouts. It does not repair damaged JPEG data or restart tables.
+
+In NDP.view2 2.10.0.18 (executable SHA-256
+`c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),
+the tile-error handlers reference `[ErrorLoadingTile]` at preferred virtual
+addresses `0x141748c28` and `0x141748a38`. The displayed English text is in
+`languages\English.lan`. The tag reader at `0x1413d5430` builds an index
+object; `0x1413cd9c0` compares the stored signature with the result of
+`0x1413cddd0`, reporting `invalid image signature` on mismatch.
+
+The calculation samples four bytes within selected restart intervals, XORs
+them with `1d 6e db 2a`, and concatenates them in that order. For fewer than
+44 offsets, the fourth input byte is zero and the viewer compares only the
+upper 24 bits. The script writes the resulting low byte `0x2a` in that case;
+the original low byte cannot be recovered from this comparison.
+
+
