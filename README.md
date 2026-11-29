@@ -27,6 +27,22 @@ The script checks the ICC header, preserves each filename, and writes a
 wheel metadata does not declare a license; pass `--license` only when you know
 the correct license label.
 
+### Generate a black TIFF
+
+Generate an uncompressed, 8-bit RGB Classic TIFF using only Python:
+
+```powershell
+poetry run generate-tiff .\black.tif --size 1920,1216
+```
+
+The script can also be run directly with `python .\generate_tiff.py`.
+The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
+as `"(640,480)"`. The output file must not already exist. Strip offset and
+byte-count tags are included to locate the pixel data. As requested,
+ReferenceBlackWhite is stored as six LONG values (0, 255 for each channel),
+rather than the RATIONAL type specified by TIFF 6.0; some readers may reject
+or ignore this tag.
+
 ### Set a TIFF tag
 
 The local `tiff-set-tag.py` script sets existing scalar integer tags in

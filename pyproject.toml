@@ -11,9 +11,11 @@ dependencies = [
 
 [project.scripts]
 extract-icc-profiles = "extract_icc_profiles:main"
+generate-tiff = "generate_tiff:main"
+ndpi-signature = "ndpi_signature:main"
 
 [tool.poetry]
-packages = [{ include = "extract_icc_profiles.py" }]
+packages = [{ include = "extract_icc_profiles.py" }, { include = "generate_tiff.py" }, { include = "ndpi_signature.py" }]
 
 [build-system]
 requires = ["poetry-core>=2.0.0,<3.0.0"]
