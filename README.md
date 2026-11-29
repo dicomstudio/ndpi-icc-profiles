@@ -35,6 +35,10 @@ Generate an uncompressed, 8-bit RGB Classic TIFF (black by default):
 poetry run generate-tiff .\black.tif
 ```
 
+Use `--bit-depth 8|16` to choose the bits per sample (default: 8). Sixteen-bit
+output is currently limited to black, uncompressed images; it can be tiled but
+cannot be combined with `--rgb`, `--jpeg`, or `--round-trippable-rgb`.
+
 Use `--tile TW,TL` (for example, `--tile 256,256`) to write tiled output.
 Tile dimensions must be multiples of 16; tiled output cannot be combined with
 `--jpeg` or `--round-trippable-rgb`.

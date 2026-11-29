@@ -93,7 +93,7 @@ class TestGenerateTiff(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for index, (args, width, height) in enumerate((
                 ((), 1920, 1200),
-                (("--size", "3,2"), 3, 2),
+                (("--size", "3,2", "--bit-depth", "8"), 3, 2),
                 (("--size", "(1, 5)"), 1, 5),
             )):
                 with self.subTest(args=args):
@@ -101,6 +101,76 @@ class TestGenerateTiff(unittest.TestCase):
                     result = self.run_tool(path, *args)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.check_image(path, width, height)
+
+    def test_16_bit_black_strip_and_tiled_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "16-bit.tif"
+            result = self.run_tool(path, "--size", "3,2", "--bit-depth", "16")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            data = path.read_bytes()
+            entry_count = struct.unpack_from("<H", data, 8)[0]
+            tags = {
+                tag: (kind, count, value)
+                for tag, kind, count, value in (
+                    struct.unpack_from("<HHII", data, 10 + 12 * index)
+                    for index in range(entry_count)
+                )
+            }
+            self.assertEqual(tags[258][:2], (3, 3))
+            self.assertEqual(struct.unpack_from("<3H", data, tags[258][2]), (16, 16, 16))
+            self.assertEqual(tags[279][:2], (4, 2))
+            strip_offsets = struct.unpack_from("<2I", data, tags[273][2])
+            strip_sizes = struct.unpack_from("<2I", data, tags[279][2])
+            self.assertEqual(strip_sizes, (18, 18))
+            self.assertEqual(data[strip_offsets[0]:strip_offsets[-1] + 18], bytes(36))
+            self.assertEqual(strip_offsets[-1] + strip_sizes[-1], len(data))
+
+            result = self.run_tool(
+                path, "--size", "17,19", "--tile", "16,16", "--bit-depth", "16",
+                "--force",
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            data = path.read_bytes()
+            entry_count = struct.unpack_from("<H", data, 8)[0]
+            tags = {
+                tag: (kind, count, value)
+                for tag, kind, count, value in (
+                    struct.unpack_from("<HHII", data, 10 + 12 * index)
+                    for index in range(entry_count)
+                )
+            }
+            self.assertEqual(struct.unpack_from("<3H", data, tags[258][2]), (16, 16, 16))
+            self.assertEqual(tags[324][:2], (4, 4))
+            offsets = struct.unpack_from("<4I", data, tags[324][2])
+            sizes = struct.unpack_from("<4I", data, tags[325][2])
+            self.assertEqual(sizes, (1536,) * 4)
+            self.assertEqual(data[offsets[0]:offsets[-1] + sizes[-1]], bytes(1536 * 4))
+            self.assertEqual(offsets[-1] + sizes[-1], len(data))
+
+    def test_16_bit_rejects_rgb_and_jpeg_modes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for index, options in enumerate((
+                ("--rgb",),
+                ("--jpeg",),
+                ("--round-trippable-rgb",),
+            )):
+                with self.subTest(options=options):
+                    path = Path(directory) / f"{index}.tif"
+                    result = self.run_tool(
+                        path, "--size", "64,64", "--bit-depth", "16", *options
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("only black, uncompressed", result.stderr)
+                    self.assertFalse(path.exists())
+
+    def test_bit_depth_accepts_only_8_or_16(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "invalid.tif"
+            result = self.run_tool(path, "--bit-depth", "12")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("choose from 8, 16", result.stderr)
+            self.assertFalse(path.exists())
 
     def test_rgb_ramp_uncompressed_tiled_and_jpeg(self):
         with tempfile.TemporaryDirectory() as directory:

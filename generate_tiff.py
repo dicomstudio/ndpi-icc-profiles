@@ -166,6 +166,13 @@ def main():
         metavar="X,Y",
         help="image width and height (default: 1920,1200)",
     )
+    parser.add_argument(
+        "--bit-depth",
+        type=int,
+        choices=(8, 16),
+        default=8,
+        help="bits per RGB sample (8 or 16; default: 8)",
+    )
     parser.add_argument("--jpeg", action="store_true", help="compress the image with JPEG")
     parser.add_argument(
         "--tile",
@@ -187,6 +194,10 @@ def main():
     args = parser.parse_args()
     width, height = args.size
 
+    if args.bit_depth == 16 and (
+        args.jpeg or args.rgb or args.round_trippable_rgb
+    ):
+        parser.error("--bit-depth 16 currently supports only black, uncompressed output")
     if args.rgb and args.round_trippable_rgb:
         parser.error("--rgb cannot be combined with --round-trippable-rgb")
     jpeg = args.jpeg or args.round_trippable_rgb
@@ -197,7 +208,8 @@ def main():
     bits_offset = 8 + 2 + entry_count * 12 + 4
     reference_offset = bits_offset + 6
     pixel_offset = reference_offset + (48 if jpeg else 0)
-    pixel_bytes = width * height * 3
+    bytes_per_sample = args.bit_depth // 8
+    pixel_bytes = width * height * 3 * bytes_per_sample
     if width > 0xFFFFFFFF or height > 0xFFFFFFFF or pixel_offset + pixel_bytes > 0xFFFFFFFF:
         parser.error("image is too large for Classic TIFF")
 
@@ -258,7 +270,7 @@ def main():
         tiles_across = (width + tile_width - 1) // tile_width
         tiles_down = (height + tile_length - 1) // tile_length
         tile_count = tiles_across * tiles_down
-        tile_bytes = tile_width * tile_length * 3
+        tile_bytes = tile_width * tile_length * 3 * bytes_per_sample
         tile_padding = tile_bytes % 2 if tile_count > 1 else 0
         data_offset = pixel_offset + (tile_count * 8 if tile_count > 1 else 0)
         total_data_size = tile_count * tile_bytes + (tile_count - 1) * tile_padding
@@ -267,7 +279,7 @@ def main():
     else:
         rows_per_strip = height if jpeg else 1
         strip_count = (height + rows_per_strip - 1) // rows_per_strip
-        full_strip_size = rows_per_strip * width * 3
+        full_strip_size = rows_per_strip * width * 3 * bytes_per_sample
         strip_padding = full_strip_size % 2 if strip_count > 1 else 0
         data_offset = pixel_offset + (strip_count * 8 if strip_count > 1 else 0)
         if data_offset + pixel_bytes + (strip_count - 1) * strip_padding > 0xFFFFFFFF:
@@ -305,7 +317,9 @@ def main():
         output.write(struct.pack("<2sHIH", b"II", 42, 8, entry_count))
         for entry in entries:
             output.write(struct.pack("<HHII", *entry))
-        output.write(struct.pack("<I3H", 0, 8, 8, 8))
+        output.write(struct.pack(
+            "<I3H", 0, args.bit_depth, args.bit_depth, args.bit_depth
+        ))
         if jpeg:
             output.write(
                 struct.pack(
@@ -335,7 +349,8 @@ def main():
             for start in range(0, strip_count, 4096):
                 amount = min(4096, strip_count - start)
                 sizes = [
-                    min(rows_per_strip, height - index * rows_per_strip) * width * 3
+                    min(rows_per_strip, height - index * rows_per_strip)
+                    * width * 3 * bytes_per_sample
                     for index in range(start, start + amount)
                 ]
                 output.write(struct.pack(f"<{amount}I", *sizes))
