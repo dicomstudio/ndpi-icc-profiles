@@ -6,8 +6,15 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from PIL import Image
+
+from generate_tiff import (
+    _allow_generated_image_size,
+    _decode_generated_jpeg,
+    _find_round_trippable_rgb_tuples,
+)
 
 SCRIPT = Path(__file__).resolve().parent.parent / "generate_tiff.py"
 
@@ -219,6 +226,73 @@ class TestGenerateTiff(unittest.TestCase):
                         self.assertNotIn(347, tiff.tag_v2)
                         self.assertEqual(tiff.tag_v2[532], (0, 255, 128, 255, 128, 255))
                         self.assertEqual(tiff.convert("RGB").getextrema(), ((0, 0),) * 3)
+
+    def test_round_trippable_rgb_uses_one_verified_tuple_per_mcu(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for width, height in ((41, 1), (17, 19), (129, 129)):
+                with self.subTest(width=width, height=height):
+                    path = Path(directory) / f"{width}.tif"
+                    result = self.run_tool(
+                        path, "--size", f"{width},{height}", "--round-trippable-rgb"
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    mcu_columns = (width + 7) // 8
+                    mcu_rows = (height + 7) // 8
+                    with Image.open(path) as image:
+                        self.assertEqual(image.tag_v2[259], 7)
+                        self.assertEqual(image.tag_v2[530], (1, 1))
+                        decoded = image.convert("RGB")
+                        colors = set()
+                        for index in range(mcu_columns * mcu_rows):
+                            x0 = index % mcu_columns * 8
+                            y0 = index // mcu_columns * 8
+                            box = (x0, y0, min(x0 + 8, width), min(y0 + 8, height))
+                            region = decoded.crop(box)
+                            extrema = region.getextrema()
+                            color = tuple(channel[0] for channel in extrema)
+                            self.assertEqual(extrema, tuple((value, value) for value in color))
+                            colors.add(color)
+                            for y in range(y0, min(y0 + 8, height)):
+                                for x in range(x0, min(x0 + 8, width)):
+                                    self.assertEqual(decoded.getpixel((x, y)), color)
+                        self.assertGreater(len(colors), 1)
+                        self.assertTrue(any(len(set(color)) > 1 for color in colors))
+                        self.assertEqual(
+                            result.stdout.strip(),
+                            f"Round-trippable RGB colors: {len(colors)}",
+                        )
+
+                        buffer = io.BytesIO()
+                        restart = (
+                            {"restart_marker_rows": 1}
+                            if height > 40 else {"restart_marker_blocks": 1}
+                        )
+                        decoded.save(
+                            buffer, format="JPEG", subsampling=0, quality=100, **restart
+                        )
+                        buffer.seek(0)
+                        with Image.open(buffer) as round_tripped:
+                            self.assertEqual(
+                                round_tripped.convert("RGB").tobytes(), decoded.tobytes()
+                            )
+
+    def test_round_trippable_rgb_decodes_sizes_above_pillow_limit(self):
+        size = (41, 1)
+        restart = {"restart_marker_blocks": 1}
+        with patch.object(Image, "MAX_IMAGE_PIXELS", 1):
+            colors = _find_round_trippable_rgb_tuples(size, restart)
+            self.assertTrue(colors)
+            self.assertEqual(Image.MAX_IMAGE_PIXELS, 1)
+            with Image.new("RGB", size, (0, 0, 0)) as image:
+                buffer = io.BytesIO()
+                image.save(buffer, format="JPEG", subsampling=0, quality=100, **restart)
+            with _allow_generated_image_size(size):
+                decoded = _decode_generated_jpeg(buffer.getvalue())
+                try:
+                    self.assertEqual(decoded.size, size)
+                finally:
+                    decoded.close()
+            self.assertEqual(Image.MAX_IMAGE_PIXELS, 1)
 
     def test_jpeg_dimension_limit(self):
         with tempfile.TemporaryDirectory() as directory:

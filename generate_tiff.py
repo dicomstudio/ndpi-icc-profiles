@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Generate a black RGB Classic TIFF, optionally with JPEG compression."""
+"""Generate an RGB Classic TIFF, optionally with JPEG compression."""
 
 import argparse
+from contextlib import contextmanager
 import io
 import re
 import struct
@@ -18,6 +19,107 @@ def parse_size(value):
     return width, height
 
 
+@contextmanager
+def _allow_generated_image_size(size):
+    from PIL import Image
+
+    pixel_count = size[0] * size[1]
+    original_limit = Image.MAX_IMAGE_PIXELS
+    try:
+        if original_limit is not None and pixel_count > original_limit:
+            # The JPEG was generated here, so Pillow's untrusted-image limit is unnecessary.
+            Image.MAX_IMAGE_PIXELS = pixel_count
+        yield
+    finally:
+        Image.MAX_IMAGE_PIXELS = original_limit
+
+
+def _decode_generated_jpeg(data):
+    from PIL import Image
+
+    with Image.open(io.BytesIO(data)) as decoded:
+        decoded.load()
+        return decoded.convert("RGB")
+
+
+def _rgb_images_equal(first, second):
+    if first.size != second.size or first.mode != second.mode:
+        return False
+    width, height = first.size
+    for top in range(0, height, 8):
+        box = (0, top, width, min(top + 8, height))
+        first_rows = first.crop(box)
+        second_rows = second.crop(box)
+        try:
+            if first_rows.tobytes() != second_rows.tobytes():
+                return False
+        finally:
+            first_rows.close()
+            second_rows.close()
+    return True
+
+
+def _find_round_trippable_rgb_tuples(size, restart):
+    from PIL import Image
+
+    width, height = size
+    mcus_across = (width + 7) // 8
+    mcus_down = (height + 7) // 8
+    mcu_count = mcus_across * mcus_down
+    seed_colors = (
+        (0, 0, 0),
+        (255, 255, 255),
+        (31, 255, 255),
+        (36, 146, 73),
+        (241, 187, 200),
+        (143, 243, 65),
+        (92, 85, 116),
+        (250, 140, 237),
+        (54, 251, 223),
+        (213, 51, 88),
+        (175, 217, 195),
+        (101, 38, 153),
+    )
+
+    def candidate_color(index):
+        if index < len(seed_colors):
+            return seed_colors[index]
+        code = ((index - len(seed_colors) + 1) * 0x9E3779) & 0xFFFFFF
+        return code >> 16, (code >> 8) & 0xFF, code & 0xFF
+
+    with Image.new("RGB", size) as probe:
+        for index in range(mcu_count):
+            color = candidate_color(index)
+            x = index % mcus_across * 8
+            y = index // mcus_across * 8
+            probe.paste(color, (x, y, min(x + 8, width), min(y + 8, height)))
+
+        buffer = io.BytesIO()
+        probe.save(buffer, format="JPEG", subsampling=0, quality=100, **restart)
+        with _allow_generated_image_size(size):
+            decoded = _decode_generated_jpeg(buffer.getvalue())
+            try:
+                verified = bytearray()
+                seen_colors = bytearray(1 << 24)
+                for index in range(mcu_count):
+                    color = candidate_color(index)
+                    x = index % mcus_across * 8
+                    y = index // mcus_across * 8
+                    box = (x, y, min(x + 8, width), min(y + 8, height))
+                    region = decoded.crop(box)
+                    try:
+                        if region.getextrema() == tuple((channel, channel) for channel in color):
+                            color_code = (color[0] << 16) | (color[1] << 8) | color[2]
+                            if not seen_colors[color_code]:
+                                seen_colors[color_code] = 1
+                                verified.extend(color)
+                    finally:
+                        region.close()
+            finally:
+                decoded.close()
+    return bytes(verified)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path, help="output TIFF file")
@@ -29,11 +131,17 @@ def main():
         help="image width and height (default: 1920,1216)",
     )
     parser.add_argument("--jpeg", action="store_true", help="compress the image with JPEG")
+    parser.add_argument(
+        "--round-trippable-rgb",
+        action="store_true",
+        help="write a verified RGB tuple per JPEG MCU (implies --jpeg)",
+    )
     parser.add_argument("--force", action="store_true", help="replace an existing TIFF file")
     args = parser.parse_args()
     width, height = args.size
 
-    entry_count = 11 if args.jpeg else 10
+    jpeg = args.jpeg or args.round_trippable_rgb
+    entry_count = 11 if jpeg else 10
     bits_offset = 8 + 2 + entry_count * 12 + 4
     reference_offset = bits_offset + 6
     pixel_offset = reference_offset + 48
@@ -44,18 +152,45 @@ def main():
     jpeg_data = None
     rows_per_strip = min(height, 65535)
     strip_count = (height + rows_per_strip - 1) // rows_per_strip
-    if args.jpeg:
+    round_trippable_color_count = None
+    if jpeg:
         if width > 65500 or height > 65500:
             parser.error("JPEG dimensions must not exceed 65500 pixels")
         if ((width + 7) // 8) * ((height + 7) // 8) < 6:
             parser.error("JPEG image must contain at least six 8x8 blocks for restart markers")
         from PIL import Image
 
-        with Image.new("RGB", (width, height), (0, 0, 0)) as image:
+        restart = {"restart_marker_rows": 1} if height > 40 else {"restart_marker_blocks": 1}
+        mcus_across = (width + 7) // 8
+        mcus_down = (height + 7) // 8
+        colors = None
+        if args.round_trippable_rgb:
+            colors = _find_round_trippable_rgb_tuples((width, height), restart)
+            if not colors:
+                parser.error("Pillow found no round-trippable RGB tuples for this image size")
+            round_trippable_color_count = len(colors) // 3
+        image = Image.new("RGB", (width, height), (0, 0, 0))
+        if colors is not None:
+            for index in range(mcus_across * mcus_down):
+                x = index % mcus_across * 8
+                y = index // mcus_across * 8
+                color_offset = index % (len(colors) // 3) * 3
+                image.paste(
+                    tuple(colors[color_offset:color_offset + 3]),
+                    (x, y, min(x + 8, width), min(y + 8, height)),
+                )
+        with image:
             buffer = io.BytesIO()
-            restart = {"restart_marker_rows": 1} if height > 40 else {"restart_marker_blocks": 1}
             image.save(buffer, format="JPEG", subsampling=0, quality=100, **restart)
             jpeg_data = buffer.getvalue()
+            if args.round_trippable_rgb:
+                with _allow_generated_image_size(image.size):
+                    decoded = _decode_generated_jpeg(jpeg_data)
+                    try:
+                        if not _rgb_images_equal(image, decoded):
+                            parser.error("JPEG RGB tuples did not round-trip exactly")
+                    finally:
+                        decoded.close()
         pixel_bytes = len(jpeg_data)
         if pixel_offset + pixel_bytes > 0xFFFFFFFF:
             parser.error("image is too large for Classic TIFF")
@@ -84,17 +219,17 @@ def main():
         (256, 4, 1, width),
         (257, 4, 1, height),
         (258, 3, 3, bits_offset),
-        (259, 3, 1, 7 if args.jpeg else 1),
-        (262, 3, 1, 6 if args.jpeg else 2),
+        (259, 3, 1, 7 if jpeg else 1),
+        (262, 3, 1, 6 if jpeg else 2),
         (273, 4, strip_count, arrays_offset if strip_count > 1 else pixel_offset),
         (277, 3, 1, 3),
         (278, 3, 1, rows_per_strip),
         (279, 4, strip_count, arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes),
     ]
-    if args.jpeg:
+    if jpeg:
         entries.append((530, 3, 2, 0x00010001))
     entries.append((532, 5, 6, reference_offset))
-    chroma_black = 128 if args.jpeg else 0
+    chroma_black = 128 if jpeg else 0
     with args.output.open("wb" if args.force else "xb") as output:
         output.write(struct.pack("<2sHIH", b"II", 42, 8, entry_count))
         for entry in entries:
@@ -120,6 +255,8 @@ def main():
                     remaining -= size
                 if index < strip_count - 1 and strip_size % 2:
                     output.write(b"\0")
+    if round_trippable_color_count is not None:
+        print(f"Round-trippable RGB colors: {round_trippable_color_count}")
 
 
 if __name__ == "__main__":

@@ -40,6 +40,10 @@ and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
 requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the
 complete JPEG bitstream is written to the strip without a separate JPEGTables
 tag (347).
+`--round-trippable-rgb` implies `--jpeg`. The script samples the RGB space
+using at most one candidate per actual MCU, keeps only tuples that Pillow's
+JPEG decoder round-trips exactly, and cycles those tuples across the MCU grid.
+It verifies the final JPEG pixels before writing the TIFF.
 The uncompressed mode uses only the Python standard library.
 
 The script can also be run directly with `python .\generate_tiff.py`.
