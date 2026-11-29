@@ -121,6 +121,83 @@ class SignatureTests(unittest.TestCase):
             self.assertIn("only be used when adding", signed_result.stderr)
             self.assertFalse(signed_option_target.exists())
 
+    def test_capture_mode_for_jpeg_and_tiled_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for layout, options in (("jpeg", ["--jpeg"]), ("tiled", ["--tile", "16,16"])):
+                source = Path(temp) / f"{layout}.tiff"
+                subprocess.run(
+                    [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                     "--size", "64,64", *options],
+                    check=True,
+                )
+                original = source.read_bytes()
+                directory = struct.unpack_from("<I", original, 4)[0]
+                count = struct.unpack_from("<H", original, directory)[0]
+                with_existing = bytearray(original)
+                new_directory = len(with_existing) + len(with_existing) % 2
+                with_existing.extend(bytes(new_directory - len(with_existing)))
+                with_existing.extend(struct.pack("<H", count + 1))
+                with_existing.extend(original[directory + 2:directory + 2 + count * 12])
+                with_existing.extend(struct.pack("<HHII", 65441, 3, 1, 7))
+                with_existing.extend(struct.pack("<I", 0))
+                struct.pack_into("<I", with_existing, 4, new_directory)
+
+                for existing, value in ((False, None), (False, 0), (False, 0xFFFFFFFF),
+                                        (True, None), (True, 123)):
+                    with self.subTest(layout=layout, existing=existing, value=value):
+                        source.write_bytes(with_existing if existing else original)
+                        target = Path(temp) / "output.ndpi"
+                        command = [
+                            sys.executable, str(ROOT / "tiff2ndpi.py"),
+                            str(source), str(target), "--force",
+                        ]
+                        if value is not None:
+                            command.extend(("--capture_mode", str(value)))
+                        result = subprocess.run(command, capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        data = target.read_bytes()
+                        output_directory = struct.unpack_from("<I", data, 4)[0]
+                        output_count = struct.unpack_from("<H", data, output_directory)[0]
+                        entries = [
+                            struct.unpack_from("<HHII", data, output_directory + 2 + 12 * i)
+                            for i in range(output_count)
+                        ]
+                        matches = [entry for entry in entries if entry[0] == 65441]
+                        expected = (
+                            [(65441, 4, 1, value)] if value is not None
+                            else [(65441, 3, 1, 7)] if existing else []
+                        )
+                        self.assertEqual(matches, expected)
+
+    def test_capture_mode_rejects_invalid_values_and_signed_input(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.tiff"
+            target = Path(temp) / "output.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"],
+                check=True,
+            )
+            for value in ("-1", "4294967296", "not-an-integer"):
+                with self.subTest(value=value):
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                         str(target), "--capture_mode", value],
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(target.exists())
+            signed = Path(temp) / "signed.ndpi"
+            repair(source, signed)
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(signed),
+                 str(target), "--capture_mode", "0"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("only be used when adding", result.stderr)
+            self.assertFalse(target.exists())
+
     def test_signs_generated_tiff_without_changing_jpeg(self):
         with tempfile.TemporaryDirectory() as temp:
             source, target = Path(temp) / "black.tiff", Path(temp) / "black.ndpi"
@@ -811,7 +888,7 @@ class SignatureTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
                  "--size", "64,64", "--jpeg"], check=True,
             )
-            repair(source, signed, authcode=True)
+            repair(source, signed, authcode=True, capture_mode=7)
             data = bytearray(signed.read_bytes())
             directory = struct.unpack_from("<I", data, 4)[0]
             count = struct.unpack_from("<H", data, directory)[0]
@@ -824,10 +901,18 @@ class SignatureTests(unittest.TestCase):
                 self.fail("signature tag missing")
             data[8:12] = bytes(4)
             data.extend(bytes(4 + count * 4))
+            for index in range(count):
+                position = directory + 2 + index * 12
+                if struct.unpack_from("<H", data, position)[0] == 65441:
+                    struct.pack_into("<I", data, directory + 2 + count * 12 + 8 + index * 4, 1)
+                    break
+            else:
+                self.fail("capture mode tag missing")
             unsigned = Path(temp) / "unsigned.ndpi"
             unsigned.write_bytes(data)
             target = Path(temp) / "repaired.ndpi"
-            repair(unsigned, target, authcode=True, model="M", filter_set="abc")
+            repair(unsigned, target, authcode=True, model="M", filter_set="abc",
+                   capture_mode=123)
             result = target.read_bytes()
             new_directory = struct.unpack_from("<Q", result, 4)[0]
             new_count = struct.unpack_from("<H", result, new_directory)[0]
@@ -843,6 +928,7 @@ class SignatureTests(unittest.TestCase):
                     for index in range(new_count)
                 )
             }
+            self.assertEqual(new_entries[65441], (65441, 4, 1, 123))
             for tag, value in ((272, b"M\0"), (65434, b"abc\0")):
                 entry = new_entries[tag]
                 self.assertEqual(entry[1:3], (2, len(value)))

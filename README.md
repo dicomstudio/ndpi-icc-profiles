@@ -157,6 +157,11 @@ is rejected; those files are only signature-updated. Following
 the Model and FilterSet strings are stored outside the IFD even when they are
 short enough to fit inline.
 
+Use `--capture_mode LONG` to add or replace CaptureMode (tag 65441) as a
+single unsigned 32-bit LONG when adding NDPI metadata. Values range from 0
+to 4294967295. As with `--filter_set`, it is rejected for already-signed
+files.
+
 In NDP.view2 2.10.0.18 (executable SHA-256
 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),
 the tile-error handlers reference `[ErrorLoadingTile]` at preferred virtual

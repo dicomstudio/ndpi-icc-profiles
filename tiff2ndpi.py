@@ -212,6 +212,7 @@ def _add_jpegxr_tiled(
     filter_set: Optional[bytes],
     force: bool,
     compat: bool,
+    capture_mode: Optional[int],
 ) -> None:
     if file_size >= 1 << 32:
         raise ValueError("NDPI files of 4 GiB or larger are not supported")
@@ -362,6 +363,8 @@ def _add_jpegxr_tiled(
                 continue
             if filter_set is not None and tag == 65434:
                 continue
+            if capture_mode is not None and tag == 65441:
+                continue
             new_entries.append(replacements.get(tag, entry))
         new_entries.extend((
             (272, 2, len(model), model_offset),
@@ -372,6 +375,8 @@ def _add_jpegxr_tiled(
         ))
         if filter_set is not None:
             new_entries.append(_ascii_tag_entry(65434, filter_set, filter_set_offset))
+        if capture_mode is not None:
+            new_entries.append((65441, 4, 1, capture_mode))
         new_entries.sort()
         directory_size = 2 + len(new_entries) * 12 + 4
         if (len(new_entries) > 65535
@@ -438,6 +443,7 @@ def _add_jpegxr_tiled(
 def _add_missing_signature(
     source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0",
     authcode: bool = False, filter_set: Optional[bytes] = None, compat: bool = False,
+    capture_mode: Optional[int] = None,
 ) -> Optional[Tuple[int, None, int]]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -459,7 +465,8 @@ def _add_missing_signature(
         if authcode:
             raise ValueError("Authcode calculation is not supported for JPEG XR tile output")
         _add_jpegxr_tiled(
-            source, output_path, size, entries, tags, model, filter_set, force, compat
+            source, output_path, size, entries, tags, model, filter_set, force, compat,
+            capture_mode,
         )
         return None
     if compat:
@@ -520,6 +527,7 @@ def _add_missing_signature(
         entry for entry in entries
         if entry[0] not in (272, 282, 283, 296, 65421)
         and (filter_set is None or entry[0] != 65434)
+        and (capture_mode is None or entry[0] != 65441)
     ]
     new_entries.append((272, 2, len(model), model_offset))
     new_entries.append((282, 5, 1, resolution_offset))
@@ -529,6 +537,9 @@ def _add_missing_signature(
     new_entries.append((65428, 4, 1, value))
     if filter_set is not None:
         new_entries.append(_ascii_tag_entry(65434, filter_set, filter_set_offset))
+    if capture_mode is not None:
+        new_entries.append((65441, 4, 1, capture_mode))
+        extensions.pop(65441, None)
     if index_data:
         new_entries.append((65426, 4, len(offsets), index_offset))
     new_entries.sort()
@@ -589,6 +600,7 @@ def _add_missing_signature(
 def repair(
     input_path: Path, output_path: Path, force: bool = False, model: str = "NONE",
     authcode: bool = False, filter_set: Optional[str] = None, compat: bool = False,
+    capture_mode: Optional[int] = None,
 ) -> List[Tuple[int, Optional[int], int]]:
     """Copy an input TIFF/NDPI, adding metadata or converting uncompressed tiles."""
     model_data = _encode_model(model)
@@ -596,6 +608,8 @@ def repair(
         None if filter_set is None
         else _encode_ascii_tag_value(filter_set, "FilterSet")
     )
+    if capture_mode is not None and not 0 <= capture_mode <= 0xFFFFFFFF:
+        raise ValueError("CaptureMode must be an unsigned 32-bit integer")
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Input and output paths must be different")
     with input_path.open("rb") as source:
@@ -606,10 +620,13 @@ def repair(
             raise ValueError("--compat requires uncompressed 16-bit grayscale tiled TIFF input")
         if signatures and filter_set_data is not None:
             raise ValueError("--filter_set can only be used when adding NDPI metadata")
+        if signatures and capture_mode is not None:
+            raise ValueError("--capture_mode can only be used when adding NDPI metadata")
         if not signatures:
             added_signature = _add_missing_signature(
                 source, output_path, force=force, model=model_data,
                 authcode=authcode, filter_set=filter_set_data, compat=compat,
+                capture_mode=capture_mode,
             )
             return [] if added_signature is None else [added_signature]
         source.seek(0)
@@ -664,6 +681,10 @@ def main() -> None:
         help="ASCII FilterSet tag value (tag 65434)",
     )
     parser.add_argument(
+        "--capture_mode", type=int, metavar="LONG",
+        help="unsigned LONG CaptureMode tag value (tag 65441)",
+    )
+    parser.add_argument(
         "--compat", action="store_true",
         help="report 16-bit grayscale JPEG XR tiles as 8-bit RGB in TIFF metadata",
     )
@@ -672,6 +693,7 @@ def main() -> None:
         signatures = repair(
             args.input, args.output, force=args.force, model=args.model,
             authcode=args.authcode, filter_set=args.filter_set, compat=args.compat,
+            capture_mode=args.capture_mode,
         )
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
