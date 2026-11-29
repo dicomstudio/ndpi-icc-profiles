@@ -107,7 +107,7 @@ zero; pass `--authcode` to calculate the image signature:
 poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi --authcode
 ```
 
-For an uncompressed tiled RGB TIFF, `tiff2ndpi` encodes each tile as JPEG XR
+For an uncompressed tiled grayscale or RGB TIFF, `tiff2ndpi` encodes each tile as JPEG XR
 and writes compression tag 259 as 22610. For example:
 
 ```powershell
@@ -121,13 +121,14 @@ one baseline YCbCr 4:4:4 JPEG strip with at least six restart intervals, such
 as a TIFF generated with `generate-tiff --jpeg`. It validates the JPEG DRI
 and RST markers and copies the JPEG data unchanged; it does not re-encode.
 Older generated TIFFs without restart markers must be regenerated. It can also
-convert a single-directory, uncompressed 8-bit or 16-bit unsigned RGB tiled TIFF
+convert a single-directory, uncompressed 8-bit or 16-bit unsigned black-is-zero
+grayscale or RGB tiled TIFF
 to lossless JPEG XR tiles (compression 22610) using `imagecodecs`; `--authcode`
 is not supported for JPEG XR output.
 
 The script supports little-endian Classic TIFF files smaller than 4 GiB. JPEG
 strip inputs require scalar LONG strip offset and size tags; tiled inputs must
-be uncompressed, unsigned 8-bit or 16-bit RGB. It rejects 64-bit restart-offset
+be uncompressed, unsigned 8-bit or 16-bit black-is-zero grayscale or RGB. It rejects 64-bit restart-offset
 tables and other unsupported layouts. Adding the signature does not add other NDPI metadata or
 guarantee compatibility with NDPI viewers. The script does not repair damaged
 JPEG data or restart tables.

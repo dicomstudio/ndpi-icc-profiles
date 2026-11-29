@@ -225,18 +225,23 @@ def _add_jpegxr_tiled(
             raise ValueError(f"TIFF tag {tag} must be a scalar LONG")
     if 259 not in tags or tags[259][1:3] != (3, 1) or tags[259][3] != 1:
         raise ValueError("Only uncompressed tiled TIFF input is supported")
-    for tag, expected in ((262, 2), (277, 3)):
-        if tag not in tags or tags[tag][1:3] != (3, 1) or tags[tag][3] != expected:
-            raise ValueError(f"TIFF tag {tag} must be {expected} for RGB tile conversion")
-    if 258 not in tags or tags[258][1:3] != (3, 3):
-        raise ValueError("TIFF tag 258 must specify three RGB sample bit depths")
-    bits = _read_at(source, tags[258][3], 6, file_size)
-    sample_bits = struct.unpack("<3H", bits)
-    if sample_bits not in ((8, 8, 8), (16, 16, 16)):
-        raise ValueError("Only uniform 8-bit or 16-bit RGB tiled TIFF input is supported")
+    if 262 not in tags or tags[262][1:3] != (3, 1) or tags[262][3] not in (1, 2):
+        raise ValueError("TIFF PhotometricInterpretation must be black-is-zero or RGB")
+    samples_per_pixel = 1 if tags[262][3] == 1 else 3
+    if (277 not in tags or tags[277][1:3] != (3, 1)
+            or tags[277][3] != samples_per_pixel):
+        raise ValueError(f"TIFF tag 277 must be {samples_per_pixel} for this photometric interpretation")
+    if 258 not in tags or tags[258][1:3] != (3, samples_per_pixel):
+        raise ValueError(f"TIFF tag 258 must specify {samples_per_pixel} sample bit depth(s)")
+    sample_bits = (
+        (tags[258][3] & 0xFFFF,) if samples_per_pixel == 1
+        else struct.unpack("<3H", _read_at(source, tags[258][3], 6, file_size))
+    )
+    if sample_bits not in ((8,) * samples_per_pixel, (16,) * samples_per_pixel):
+        raise ValueError("Only uniform 8-bit or 16-bit grayscale or RGB tiled TIFF input is supported")
     if 339 in tags:
         _, sample_type, sample_count, sample_value = tags[339]
-        if sample_type != 3 or sample_count not in (1, 3):
+        if sample_type != 3 or sample_count not in (1, samples_per_pixel):
             raise ValueError("TIFF SampleFormat must specify unsigned integer samples")
         sample_formats = (
             (sample_value & 0xFFFF,) if sample_count == 1
@@ -256,7 +261,7 @@ def _add_jpegxr_tiled(
     tiles_across = (width + tile_width - 1) // tile_width
     tiles_down = (height + tile_length - 1) // tile_length
     tile_count = tiles_across * tiles_down
-    tile_bytes = tile_width * tile_length * 3 * (sample_bits[0] // 8)
+    tile_bytes = tile_width * tile_length * samples_per_pixel * (sample_bits[0] // 8)
     for tag in (324, 325):
         if tag not in tags or tags[tag][1:3] != (4, tile_count):
             raise ValueError(f"TIFF tag {tag} must contain {tile_count} LONG values")
@@ -284,9 +289,11 @@ def _add_jpegxr_tiled(
         for index, (offset, bytecount) in enumerate(zip(tile_offsets, tile_bytecounts)):
             raw_tile = _read_at(source, offset, bytecount, file_size)
             dtype = np.uint8 if sample_bits[0] == 8 else np.dtype("<u2")
-            tile = np.frombuffer(raw_tile, dtype=dtype).reshape(
-                (tile_length, tile_width, 3)
+            shape = (
+                (tile_length, tile_width) if samples_per_pixel == 1
+                else (tile_length, tile_width, samples_per_pixel)
             )
+            tile = np.frombuffer(raw_tile, dtype=dtype).reshape(shape)
             try:
                 # imagecodecs uses level=0.0 to select lossless JPEG XR.
                 encoded = imagecodecs.jpegxr_encode(tile, level=0.0)
@@ -615,7 +622,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description=(
             "Copy a TIFF or NDPI file, recalculate tag 65428 signatures, "
-            "or convert uncompressed RGB tiles to JPEG XR."
+            "or convert uncompressed grayscale or RGB tiles to JPEG XR."
         )
     )
     parser.add_argument("input", type=Path)

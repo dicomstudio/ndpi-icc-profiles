@@ -415,6 +415,133 @@ class SignatureTests(unittest.TestCase):
                             decoded, np.frombuffer(raw, dtype="<u2").reshape(decoded.shape)
                         )
 
+    def test_converts_grayscale_tiles_losslessly(self):
+        import imagecodecs
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as temp:
+            for bit_depth in (8, 16):
+                for tile_size in (16, 32):
+                    with self.subTest(bit_depth=bit_depth, tile_size=tile_size):
+                        source = Path(temp) / f"source-{bit_depth}-{tile_size}.tiff"
+                        target = Path(temp) / f"output-{bit_depth}-{tile_size}.ndpi"
+                        subprocess.run(
+                            [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                             "--size", "17,19", "--tile", f"{tile_size},{tile_size}",
+                             "--grayscale", "--bit-depth", str(bit_depth)],
+                            check=True,
+                        )
+                        data = bytearray(source.read_bytes())
+                        directory = struct.unpack_from("<I", data, 4)[0]
+                        count = struct.unpack_from("<H", data, directory)[0]
+                        tags = {
+                            tag: (kind, amount, value)
+                            for tag, kind, amount, value in (
+                                struct.unpack_from("<HHII", data, directory + 2 + 12 * i)
+                                for i in range(count)
+                            )
+                        }
+                        tile_count = tags[324][1]
+                        offsets = (
+                            (tags[324][2],) if tile_count == 1
+                            else struct.unpack_from(f"<{tile_count}I", data, tags[324][2])
+                        )
+                        dtype = np.dtype("u1" if bit_depth == 8 else "<u2")
+                        expected = []
+                        for index, offset in enumerate(offsets):
+                            tile = ((np.arange(tile_size * tile_size, dtype=np.uint32) * 317
+                                     + index * 7919) % (1 << bit_depth)).astype(dtype)
+                            tile[:4] = (0, 1, (1 << bit_depth) - 2, (1 << bit_depth) - 1)
+                            raw = tile.tobytes()
+                            data[offset:offset + len(raw)] = raw
+                            expected.append(tile.reshape(tile_size, tile_size))
+                        source.write_bytes(data)
+                        target.write_bytes(b"existing")
+                        result = subprocess.run(
+                            [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                             str(target), "--model", "C13210", "--force"],
+                            capture_output=True, text=True,
+                        )
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        output = target.read_bytes()
+                        directory = struct.unpack_from("<I", output, 4)[0]
+                        count = struct.unpack_from("<H", output, directory)[0]
+                        tags = {
+                            tag: (kind, amount, value)
+                            for tag, kind, amount, value in (
+                                struct.unpack_from("<HHII", output, directory + 2 + 12 * i)
+                                for i in range(count)
+                            )
+                        }
+                        self.assertEqual(tags[258], (3, 1, bit_depth))
+                        self.assertEqual(tags[259], (3, 1, 22610))
+                        self.assertEqual(tags[262], (3, 1, 1))
+                        self.assertEqual(tags[277], (3, 1, 1))
+                        self.assertEqual(
+                            output[tags[272][2]:tags[272][2] + tags[272][1]], b"C13210\0"
+                        )
+                        offsets = (
+                            (tags[324][2],) if tile_count == 1
+                            else struct.unpack_from(f"<{tile_count}I", output, tags[324][2])
+                        )
+                        sizes = (
+                            (tags[325][2],) if tile_count == 1
+                            else struct.unpack_from(f"<{tile_count}I", output, tags[325][2])
+                        )
+                        for offset, size, tile in zip(offsets, sizes, expected):
+                            decoded = imagecodecs.jpegxr_decode(output[offset:offset + size])
+                            self.assertEqual(decoded.dtype, dtype)
+                            np.testing.assert_array_equal(decoded, tile)
+
+    def test_rejects_invalid_grayscale_tile_layouts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.tiff"
+            target = Path(temp) / "output.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "16,16", "--tile", "16,16", "--grayscale", "--bit-depth", "16"],
+                check=True,
+            )
+            original = source.read_bytes()
+            directory = struct.unpack_from("<I", original, 4)[0]
+            count = struct.unpack_from("<H", original, directory)[0]
+            entry_offsets = {
+                struct.unpack_from("<H", original, directory + 2 + 12 * i)[0]:
+                directory + 2 + 12 * i
+                for i in range(count)
+            }
+            for tag, value, error in (
+                (262, 0, "PhotometricInterpretation"),
+                (277, 3, "tag 277"),
+                (258, 12, "uniform 8-bit or 16-bit"),
+                (325, 256, "tile byte counts"),
+            ):
+                with self.subTest(tag=tag):
+                    data = bytearray(original)
+                    struct.pack_into("<I", data, entry_offsets[tag] + 8, value)
+                    source.write_bytes(data)
+                    target.write_bytes(b"existing")
+                    with self.assertRaisesRegex(ValueError, error):
+                        repair(source, target, force=True)
+                    self.assertEqual(target.read_bytes(), b"existing")
+            data = bytearray(original)
+            new_directory = len(data) + len(data) % 2
+            data.extend(b"\0" * (new_directory - len(data)))
+            entries = [
+                struct.unpack_from("<HHII", original, directory + 2 + 12 * i)
+                for i in range(count)
+            ]
+            entries.append((339, 3, 1, 2))
+            data.extend(struct.pack("<H", len(entries)))
+            for entry in sorted(entries):
+                data.extend(struct.pack("<HHII", *entry))
+            data.extend(struct.pack("<I", 0))
+            struct.pack_into("<I", data, 4, new_directory)
+            source.write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "SampleFormat"):
+                repair(source, target, force=True)
+            self.assertEqual(target.read_bytes(), b"existing")
+
     def test_rejects_unsupported_16_bit_tile_sample_layouts(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.tiff"
