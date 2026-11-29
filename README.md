@@ -35,6 +35,10 @@ Generate an uncompressed, 8-bit RGB Classic TIFF:
 poetry run generate-tiff .\black.tif
 ```
 
+Use `--tile TW,TL` (for example, `--tile 256,256`) to write tiled output.
+Tile dimensions must be multiples of 16; tiled output cannot be combined with
+`--jpeg` or `--round-trippable-rgb`.
+
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
 and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
 requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the

@@ -144,6 +144,82 @@ class TestGenerateTiff(unittest.TestCase):
                         self.assertEqual(image.tag_v2[273][-1] + image.tag_v2[279][-1],
                                          path.stat().st_size)
 
+    def test_tiled_tiff_writes_tile_tags_and_decodes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for tile_size in ("16,16", "32,32"):
+                with self.subTest(tile_size=tile_size):
+                    tile_width, tile_length = (int(value) for value in tile_size.split(","))
+                    width, height = 17, 19
+                    across = (width + tile_width - 1) // tile_width
+                    down = (height + tile_length - 1) // tile_length
+                    tile_count = across * down
+                    tile_bytes = tile_width * tile_length * 3
+                    path = Path(directory) / f"{tile_width}.tif"
+                    result = self.run_tool(
+                        path, "--size", f"{width},{height}", "--tile", tile_size
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+
+                    data = path.read_bytes()
+                    entry_count = struct.unpack_from("<H", data, 8)[0]
+                    tags = {
+                        tag: (kind, count, value)
+                        for tag, kind, count, value in (
+                            struct.unpack_from("<HHII", data, 10 + 12 * index)
+                            for index in range(entry_count)
+                        )
+                    }
+                    self.assertEqual([*tags], sorted(tags))
+                    self.assertEqual(tags[322], (4, 1, tile_width))
+                    self.assertEqual(tags[323], (4, 1, tile_length))
+                    self.assertEqual(tags[324][:2], (4, tile_count))
+                    self.assertEqual(tags[325][:2], (4, tile_count))
+                    for strip_tag in (273, 278, 279):
+                        self.assertNotIn(strip_tag, tags)
+
+                    if tile_count == 1:
+                        offsets = (tags[324][2],)
+                        sizes = (tags[325][2],)
+                        data_offset = offsets[0]
+                    else:
+                        self.assertEqual(tags[325][2], tags[324][2] + 4 * tile_count)
+                        offsets = struct.unpack_from(
+                            f"<{tile_count}I", data, tags[324][2]
+                        )
+                        sizes = struct.unpack_from(
+                            f"<{tile_count}I", data, tags[325][2]
+                        )
+                        data_offset = tags[324][2] + 8 * tile_count
+                    self.assertEqual(sizes, (tile_bytes,) * tile_count)
+                    self.assertEqual(
+                        offsets,
+                        tuple(data_offset + index * tile_bytes for index in range(tile_count)),
+                    )
+                    for offset, size in zip(offsets, sizes):
+                        self.assertEqual(data[offset:offset + size], bytes(size))
+                    self.assertEqual(offsets[-1] + sizes[-1], len(data))
+
+                    with Image.open(path) as image:
+                        self.assertEqual(image.size, (width, height))
+                        self.assertEqual(image.tag_v2[322], tile_width)
+                        self.assertEqual(image.tag_v2[323], tile_length)
+                        self.assertNotIn(273, image.tag_v2)
+                        self.assertEqual(image.convert("RGB").getextrema(), ((0, 0),) * 3)
+
+    def test_tile_rejects_jpeg_and_nonconforming_tile_sizes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for index, options in enumerate((
+                ("--tile", "16,16", "--jpeg"),
+                ("--tile", "16,16", "--round-trippable-rgb"),
+                ("--tile", "17,16"),
+            )):
+                with self.subTest(options=options):
+                    path = Path(directory) / f"{index}.tif"
+                    result = self.run_tool(path, "--size", "64,64", *options)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertTrue(result.stderr)
+                    self.assertFalse(path.exists())
+
     def test_force_does_not_overwrite_on_invalid_size(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "image.tif"

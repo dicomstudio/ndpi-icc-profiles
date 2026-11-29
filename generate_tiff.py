@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an RGB Classic TIFF, optionally with JPEG compression."""
+"""Generate an RGB Classic TIFF, optionally with JPEG compression or tiling."""
 
 import argparse
 from contextlib import contextmanager
@@ -17,6 +17,13 @@ def parse_size(value):
     if width == 0 or height == 0:
         raise argparse.ArgumentTypeError("image dimensions must be positive")
     return width, height
+
+
+def parse_tile_size(value):
+    tile_width, tile_length = parse_size(value)
+    if tile_width % 16 or tile_length % 16:
+        raise argparse.ArgumentTypeError("tile dimensions must be multiples of 16")
+    return tile_width, tile_length
 
 
 @contextmanager
@@ -132,6 +139,12 @@ def main():
     )
     parser.add_argument("--jpeg", action="store_true", help="compress the image with JPEG")
     parser.add_argument(
+        "--tile",
+        type=parse_tile_size,
+        metavar="TW,TL",
+        help="write an uncompressed tiled TIFF",
+    )
+    parser.add_argument(
         "--round-trippable-rgb",
         action="store_true",
         help="write a verified RGB tuple per JPEG MCU (implies --jpeg)",
@@ -141,7 +154,10 @@ def main():
     width, height = args.size
 
     jpeg = args.jpeg or args.round_trippable_rgb
-    entry_count = 11 if jpeg else 9
+    if args.tile is not None and jpeg:
+        parser.error("--tile cannot be combined with JPEG options")
+    tiled = args.tile is not None
+    entry_count = 11 if jpeg else 10 if tiled else 9
     bits_offset = 8 + 2 + entry_count * 12 + 4
     reference_offset = bits_offset + 6
     pixel_offset = reference_offset + (48 if jpeg else 0)
@@ -150,8 +166,6 @@ def main():
         parser.error("image is too large for Classic TIFF")
 
     jpeg_data = None
-    rows_per_strip = height if jpeg else 1
-    strip_count = (height + rows_per_strip - 1) // rows_per_strip
     round_trippable_color_count = None
     if jpeg:
         if width > 65500 or height > 65500:
@@ -196,11 +210,25 @@ def main():
             parser.error("image is too large for Classic TIFF")
 
     arrays_offset = pixel_offset
-    full_strip_size = rows_per_strip * width * 3
-    strip_padding = full_strip_size % 2 if strip_count > 1 else 0
-    data_offset = pixel_offset + (strip_count * 8 if strip_count > 1 else 0)
-    if data_offset + pixel_bytes + (strip_count - 1) * strip_padding > 0xFFFFFFFF:
-        parser.error("image is too large for Classic TIFF")
+    if tiled:
+        tile_width, tile_length = args.tile
+        tiles_across = (width + tile_width - 1) // tile_width
+        tiles_down = (height + tile_length - 1) // tile_length
+        tile_count = tiles_across * tiles_down
+        tile_bytes = tile_width * tile_length * 3
+        tile_padding = tile_bytes % 2 if tile_count > 1 else 0
+        data_offset = pixel_offset + (tile_count * 8 if tile_count > 1 else 0)
+        total_data_size = tile_count * tile_bytes + (tile_count - 1) * tile_padding
+        if data_offset + total_data_size > 0xFFFFFFFF:
+            parser.error("image is too large for Classic TIFF")
+    else:
+        rows_per_strip = height if jpeg else 1
+        strip_count = (height + rows_per_strip - 1) // rows_per_strip
+        full_strip_size = rows_per_strip * width * 3
+        strip_padding = full_strip_size % 2 if strip_count > 1 else 0
+        data_offset = pixel_offset + (strip_count * 8 if strip_count > 1 else 0)
+        if data_offset + pixel_bytes + (strip_count - 1) * strip_padding > 0xFFFFFFFF:
+            parser.error("image is too large for Classic TIFF")
 
     entries = [
         (256, 4, 1, width),
@@ -208,14 +236,24 @@ def main():
         (258, 3, 3, bits_offset),
         (259, 3, 1, 7 if jpeg else 1),
         (262, 3, 1, 6 if jpeg else 2),
-        (273, 4, strip_count, arrays_offset if strip_count > 1 else data_offset),
-        (277, 3, 1, 3),
-        (278, 3, 1, rows_per_strip),
     ]
-    entries.append((
-        279, 4, strip_count,
-        arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes,
-    ))
+    if tiled:
+        entries.extend((
+            (277, 3, 1, 3),
+            (322, 4, 1, tile_width),
+            (323, 4, 1, tile_length),
+            (324, 4, tile_count, arrays_offset if tile_count > 1 else data_offset),
+            (325, 4, tile_count,
+             arrays_offset + 4 * tile_count if tile_count > 1 else tile_bytes),
+        ))
+    else:
+        entries.extend((
+            (273, 4, strip_count, arrays_offset if strip_count > 1 else data_offset),
+            (277, 3, 1, 3),
+            (278, 3, 1, rows_per_strip),
+            (279, 4, strip_count,
+             arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes),
+        ))
     if jpeg:
         entries.append((530, 3, 2, 0x00010001))
         entries.append((532, 5, 6, reference_offset))
@@ -232,7 +270,18 @@ def main():
                     chroma_black, 1, 255, 1,
                 )
             )
-        if strip_count > 1:
+        if tiled and tile_count > 1:
+            for start in range(0, tile_count, 4096):
+                amount = min(4096, tile_count - start)
+                offsets = [
+                    data_offset + index * (tile_bytes + tile_padding)
+                    for index in range(start, start + amount)
+                ]
+                output.write(struct.pack(f"<{amount}I", *offsets))
+            for start in range(0, tile_count, 4096):
+                amount = min(4096, tile_count - start)
+                output.write(struct.pack(f"<{amount}I", *([tile_bytes] * amount)))
+        elif not tiled and strip_count > 1:
             for start in range(0, strip_count, 4096):
                 amount = min(4096, strip_count - start)
                 offsets = [
@@ -251,7 +300,10 @@ def main():
             output.write(jpeg_data)
         else:
             block = bytes(1024 * 1024)
-            remaining = pixel_bytes + (strip_count - 1) * strip_padding
+            remaining = (
+                total_data_size if tiled
+                else pixel_bytes + (strip_count - 1) * strip_padding
+            )
             while remaining:
                 size = min(remaining, len(block))
                 output.write(block[:size])
