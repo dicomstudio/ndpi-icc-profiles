@@ -9,9 +9,6 @@ from pathlib import Path
 
 from PIL import Image
 
-from generate_tiff import split_jpeg_tables
-
-
 SCRIPT = Path(__file__).resolve().parent.parent / "generate_tiff.py"
 
 
@@ -182,23 +179,18 @@ class TestGenerateTiff(unittest.TestCase):
                     self.assertEqual(tags[259], (3, 1, 7))
                     self.assertEqual(tags[262], (3, 1, 6))
                     self.assertEqual(tags[278], (3, 1, height))
-                    self.assertEqual(tags[347][0], 7)
-                    tables_size, tables_offset = tags[347][1:]
-                    tables = data[tables_offset:tables_offset + tables_size]
-                    self.assertEqual(tables[:2], b"\xff\xd8")
-                    self.assertEqual(tables[-2:], b"\xff\xd9")
-                    self.assertEqual(set(jpeg_header_markers(tables)), {0xC4, 0xDB, 0xD9})
+                    self.assertNotIn(347, tags)
                     self.assertEqual(tags[530], (3, 2, 0x00010001))
                     self.check_reference_black_white(data, tags, jpeg=True)
                     offset = tags[273][2]
                     size = tags[279][2]
                     self.assertEqual(offset + size, len(data))
-                    self.assertGreaterEqual(offset, tables_offset + tables_size)
                     self.assertEqual(offset % 2, 0)
                     strip = data[offset:offset + size]
                     self.assertEqual(strip[:2], b"\xff\xd8")
                     self.assertEqual(strip[-2:], b"\xff\xd9")
-                    self.assertTrue({0xC4, 0xDB}.isdisjoint(jpeg_header_markers(strip)))
+                    self.assertEqual(set(jpeg_header_markers(strip)),
+                                     {0xC0, 0xC4, 0xDB, 0xDD, 0xE0, 0xDA})
                     dri = strip.index(b"\xff\xdd")
                     self.assertEqual(strip[dri + 2:dri + 4], b"\0\x04")
                     interval = struct.unpack_from(">H", strip, dri + 4)[0]
@@ -210,7 +202,7 @@ class TestGenerateTiff(unittest.TestCase):
                     blocks = ((width + 7) // 8) * ((height + 7) // 8)
                     self.assertEqual(len(markers), (blocks - 1) // interval)
                     self.assertEqual(markers, [0xD0 + index % 8 for index in range(len(markers))])
-                    with Image.open(io.BytesIO(tables[:-2] + strip[2:])) as jpeg:
+                    with Image.open(io.BytesIO(strip)) as jpeg:
                         self.assertEqual(jpeg.format, "JPEG")
                         self.assertEqual(jpeg.size, (width, height))
                         self.assertEqual(
@@ -224,7 +216,7 @@ class TestGenerateTiff(unittest.TestCase):
                     with Image.open(path) as tiff:
                         self.assertEqual(tiff.size, (width, height))
                         self.assertEqual(tiff.tag_v2[530], (1, 1))
-                        self.assertEqual(tiff.tag_v2[347], tables)
+                        self.assertNotIn(347, tiff.tag_v2)
                         self.assertEqual(tiff.tag_v2[532], (0, 255, 128, 255, 128, 255))
                         self.assertEqual(tiff.convert("RGB").getextrema(), ((0, 0),) * 3)
 
@@ -249,12 +241,6 @@ class TestGenerateTiff(unittest.TestCase):
             result = self.run_tool(path, "--size", "1,1", "--jpeg", "--force")
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(path.read_bytes(), b"existing")
-
-    def test_split_rejects_invalid_jpeg(self):
-        for data in (b"", b"\xff\xd8\xff\xd9", b"\xff\xd8\xff\xdb\x00\x01\xff\xd9"):
-            with self.subTest(data=data), self.assertRaises(ValueError):
-                split_jpeg_tables(data)
-
 
 if __name__ == "__main__":
     unittest.main()

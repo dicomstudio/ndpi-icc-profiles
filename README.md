@@ -38,7 +38,8 @@ poetry run generate-tiff .\black.tif --size 1920,1216
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
 and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
 requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the
-TIFF structure is written by the script, with shared JPEG tables in tag 347.
+complete JPEG bitstream is written to the strip without a separate JPEGTables
+tag (347).
 The uncompressed mode uses only the Python standard library.
 
 The script can also be run directly with `python .\generate_tiff.py`.
