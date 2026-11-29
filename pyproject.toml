@@ -14,14 +14,14 @@ dependencies = [
 extract-icc-profiles = "extract_icc_profiles:main"
 generate-tiff = "generate_tiff:main"
 tiff2ndpi = "tiff2ndpi:main"
-compute-differences = "compute_differences:main"
+compare-tiff-with-spatial-diff = "compare_tiff_with_spatial_diff:main"
 
 [tool.poetry]
 packages = [
     { include = "extract_icc_profiles.py" },
     { include = "generate_tiff.py" },
     { include = "tiff2ndpi.py" },
-    { include = "compute_differences.py" },
+    { include = "compare_tiff_with_spatial_diff.py" },
 ]
 
 [build-system]

@@ -46,37 +46,6 @@ JPEG decoder round-trips exactly, and cycles those tuples across the MCU grid.
 It verifies the final JPEG pixels before writing the TIFF.
 The uncompressed mode uses only the Python standard library.
 
-### Compare TIFF images
-
-Compute the pixel-wise RGB root mean square error between two single-image
-TIFF files:
-
-```powershell
-poetry run compute-differences .\one.tiff .\second.tiff
-```
-
-The images must have matching dimensions. Rows are processed in chunks, and
-one decoded image is staged in a temporary file to limit memory use.
-The output reports RMSE on the 8-bit RGB range (0–255), as well as a percentage
-of the maximum possible value; 0 means the images are identical.
-
-Use `--icc-profile` to apply an existing ICC profile to the first TIFF before
-comparing: its pixels are converted from that profile to sRGB, and the second
-TIFF is used as is.
-
-```powershell
-poetry run compute-differences --icc-profile .\profile.icc .\one.tiff .\second.tiff
-```
-
-The script can also be run directly with `python .\generate_tiff.py`.
-The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
-as `"(640,480)"`. JPEG dimensions are limited to 65500 pixels per axis.
-The output file must not already exist unless `--force` is provided to
-overwrite it. Strip offset and byte-count tags are included to locate the pixel
-data. RowsPerStrip is a SHORT; uncompressed images taller than 65535 pixels
-use multiple strips. ReferenceBlackWhite contains six RATIONAL values: 0 and
-255 for each RGB channel, or 0, 255, 128, 255, 128, 255 for YCbCr.
-
 ### Set a TIFF tag
 
 The local `tiff-set-tag.py` script sets existing scalar integer tags in
@@ -142,4 +111,23 @@ them with `1d 6e db 2a`, and concatenates them in that order. For fewer than
 upper 24 bits. The script writes the resulting low byte `0x2a` in that case;
 the original low byte cannot be recovered from this comparison.
 
+## Compare an export with its source
 
+```powershell
+poetry run python .\compare_tiff_with_spatial_diff.py .\C13210_MI_00.icc .\colors_small.tiff .\colors_small_on.tiff
+```
+
+The script converts the reference from the supplied ICC profile to sRGB using
+the perceptual rendering intent. It assumes the export has a solid background
+whose color appears at all four corners, and estimates the rendered image
+bounds, offset and scale from pixels different from that background. This is
+not general-purpose image registration: image content matching the background,
+other borders, or a cropped or translated image can produce misleading bounds.
+Exports without matching corner colors are rejected.
+
+It reports RMSE as a percentage of the 8-bit RGB maximum. The full-image RMSE
+compares the cropped export with the converted reference resized using bilinear
+interpolation; it includes differences caused by the viewer's rendering.
+For the synthetic test image with solid 8x8 color blocks, it also reports RMSE
+at corresponding block centers, excluding non-solid blocks. This sampled
+metric does not measure the error of the complete image.
