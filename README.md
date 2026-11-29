@@ -81,7 +81,7 @@ checksum of the complete image. To recalculate it without changing the input:
 poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi
 ```
 
-The output must not already exist. For files with existing signatures, the
+The output must not already exist unless `--force` is provided. For files with existing signatures, the
 script updates tag 65428 and skips directories without it. If no signature
 exists, it can add tags 65426 and 65428 to a single-directory TIFF containing
 one baseline YCbCr 4:4:4 JPEG strip with at least six restart intervals, such
@@ -94,6 +94,11 @@ strip offset and size tags. It rejects 64-bit restart-offset tables and other
 unsupported layouts. Adding the signature does not add other NDPI metadata or
 guarantee compatibility with NDPI viewers. The script does not repair damaged
 JPEG data or restart tables.
+
+When adding tags to a generated TIFF, the script also writes tag 65421 as a
+single FLOAT value of 1.0 (SourceLens/magnification).
+It also adds XResolution and YResolution as 1/1 RATIONAL values and sets
+ResolutionUnit to inches.
 
 In NDP.view2 2.10.0.18 (executable SHA-256
 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),

@@ -47,6 +47,10 @@ class SignatureTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(), contents)
             with self.assertRaises(FileExistsError):
                 repair(source, target)
+            target.write_bytes(b"existing")
+            changes = repair(source, target, force=True)
+            self.assertEqual(changes, [(54, 0, 0xE08E3ECB)])
+            self.assertEqual(target.read_bytes(), expected)
 
     def test_rejects_bad_interval_and_directory_cycle(self):
         with self.assertRaisesRegex(ValueError, "Invalid JPEG restart interval"):
@@ -68,6 +72,14 @@ class SignatureTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("added", result.stdout)
+            target.write_bytes(b"existing")
+            forced = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source), str(target),
+                 "--force"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(forced.returncode, 0, forced.stderr)
+            self.assertIn("added", forced.stdout)
             self.assertEqual(source.read_bytes(), original)
             output = target.read_bytes()
             self.assertEqual(output[8:len(original)], original[8:])
@@ -78,6 +90,10 @@ class SignatureTests(unittest.TestCase):
                 self.assertEqual(after.size, before.size)
                 self.assertEqual(after.convert("RGB").getextrema(), ((0, 0),) * 3)
                 self.assertEqual(after.tag_v2[65428], signatures[0][2])
+                self.assertEqual(after.tag_v2[65421], 1.0)
+                self.assertEqual(after.tag_v2[282], 1.0)
+                self.assertEqual(after.tag_v2[283], 1.0)
+                self.assertEqual(after.tag_v2[296], 3)
                 self.assertGreaterEqual(len(after.tag_v2[65426]), 6)
                 self.assertEqual(after.tag_v2[273], before.tag_v2[273])
                 self.assertEqual(after.tag_v2[279], before.tag_v2[279])

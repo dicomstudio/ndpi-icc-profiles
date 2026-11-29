@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import struct
+import tempfile
 from typing import BinaryIO, List, Optional, Tuple
 
 
@@ -181,7 +182,9 @@ def _restart_offsets(stream: BinaryIO, start: int, length: int, file_size: int,
     return offsets
 
 
-def _add_missing_signature(source: BinaryIO, output_path: Path) -> Tuple[int, None, int]:
+def _add_missing_signature(
+    source: BinaryIO, output_path: Path, force: bool = False
+) -> Tuple[int, None, int]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
     header = _read_at(source, 0, 8, size)
@@ -240,8 +243,18 @@ def _add_missing_signature(source: BinaryIO, output_path: Path) -> Tuple[int, No
 
     index_offset = size + size % 2
     index_data = b"" if 65426 in tags else struct.pack(f"<{len(offsets)}I", *offsets)
-    directory_offset = index_offset + len(index_data)
-    new_entries = entries + [(65428, 4, 1, value)]
+    resolution_offset = index_offset + len(index_data)
+    resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
+    directory_offset = resolution_offset + len(resolution_data)
+    new_entries = [
+        entry for entry in entries
+        if entry[0] not in (282, 283, 296, 65421)
+    ]
+    new_entries.append((282, 5, 1, resolution_offset))
+    new_entries.append((283, 5, 1, resolution_offset + 8))
+    new_entries.append((296, 3, 1, 3))
+    new_entries.append((65421, 11, 1, 0x3F800000))
+    new_entries.append((65428, 4, 1, value))
     if index_data:
         new_entries.append((65426, 4, len(offsets), index_offset))
     new_entries.sort()
@@ -254,13 +267,23 @@ def _add_missing_signature(source: BinaryIO, output_path: Path) -> Tuple[int, No
         index for index, entry in enumerate(new_entries) if entry[0] == 65428
     ) + 8
     source.seek(0)
-    output = output_path.open("xb")
+    temporary = None
+    if force:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+        )
+        os.close(descriptor)
+        temporary = Path(temporary_name)
+        output = temporary.open("wb")
+    else:
+        output = output_path.open("xb")
     try:
         with output:
             shutil.copyfileobj(source, output)
             if size % 2:
                 output.write(b"\0")
             output.write(index_data)
+            output.write(resolution_data)
             output.write(struct.pack("<H", len(new_entries)))
             for entry in new_entries:
                 output.write(struct.pack("<HHII", *entry))
@@ -271,28 +294,51 @@ def _add_missing_signature(source: BinaryIO, output_path: Path) -> Tuple[int, No
                     output.write(struct.pack("<I", extensions.get(entry[0], 0)))
             output.seek(4)
             output.write(struct.pack("<I", directory_offset))
+        if temporary is not None:
+            os.replace(temporary, output_path)
     except OSError:
-        output_path.unlink()
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+        elif output_path.exists():
+            output_path.unlink()
         raise
     return position, None, value
 
 
-def repair(input_path: Path, output_path: Path) -> List[Tuple[int, Optional[int], int]]:
+def repair(
+    input_path: Path, output_path: Path, force: bool = False
+) -> List[Tuple[int, Optional[int], int]]:
     """Copy the input to a new file, adding or replacing image signatures."""
+    if input_path.resolve() == output_path.resolve():
+        raise ValueError("Input and output paths must be different")
     with input_path.open("rb") as source:
         signatures = find_signatures(source, require_signatures=False)
         if not signatures:
-            return [_add_missing_signature(source, output_path)]
+            return [_add_missing_signature(source, output_path, force)]
         source.seek(0)
-        output = output_path.open("xb")
+        temporary = None
+        if force:
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+            )
+            os.close(descriptor)
+            temporary = Path(temporary_name)
+            output = temporary.open("wb")
+        else:
+            output = output_path.open("xb")
         try:
             with output:
                 shutil.copyfileobj(source, output)
                 for position, _, value in signatures:
                     output.seek(position)
                     output.write(struct.pack("<I", value))
+            if temporary is not None:
+                os.replace(temporary, output_path)
         except OSError:
-            output_path.unlink()
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            elif output_path.exists():
+                output_path.unlink()
             raise
     return signatures
 
@@ -302,10 +348,13 @@ def main() -> None:
         description="Copy a TIFF or NDPI file and add or recalculate tag 65428 signatures."
     )
     parser.add_argument("input", type=Path)
-    parser.add_argument("output", type=Path, help="new file; must not already exist")
+    parser.add_argument("output", type=Path, help="output TIFF or NDPI file")
+    parser.add_argument(
+        "--force", action="store_true", help="replace an existing output file"
+    )
     args = parser.parse_args()
     try:
-        signatures = repair(args.input, args.output)
+        signatures = repair(args.input, args.output, force=args.force)
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
     for offset, old, new in signatures:
