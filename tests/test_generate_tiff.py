@@ -102,6 +102,51 @@ class TestGenerateTiff(unittest.TestCase):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.check_image(path, width, height)
 
+    def test_rgb_ramp_uncompressed_tiled_and_jpeg(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rgb.tif"
+            result = self.run_tool(path, "--size", "8,1", "--rgb")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = bytes((
+                0, 0, 0, 36, 146, 73, 73, 36, 146, 109, 182, 219,
+                146, 73, 36, 182, 219, 109, 219, 109, 182, 255, 255, 255,
+            ))
+            with Image.open(path) as image:
+                self.assertEqual(image.convert("RGB").tobytes(), expected)
+
+            result = self.run_tool(path, "--size", "1,1", "--rgb", "--force")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with Image.open(path) as image:
+                self.assertEqual(image.convert("RGB").getpixel((0, 0)), (0, 0, 0))
+
+            result = self.run_tool(
+                path, "--size", "17,19", "--tile", "16,16", "--rgb", "--force"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with Image.open(path) as image:
+                rgb = image.convert("RGB")
+                self.assertEqual(rgb.getpixel((0, 0)), (0, 0, 0))
+                self.assertEqual(rgb.getpixel((16, 18)), (255, 255, 255))
+                self.assertNotEqual(rgb.getpixel((15, 0)), rgb.getpixel((16, 0)))
+
+            result = self.run_tool(
+                path, "--size", "24,16", "--jpeg", "--rgb", "--force"
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with Image.open(path) as image:
+                rgb = image.convert("RGB")
+                self.assertNotEqual(rgb.getpixel((0, 0)), rgb.getpixel((23, 15)))
+
+    def test_rgb_and_round_trippable_rgb_are_mutually_exclusive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.tif"
+            result = self.run_tool(
+                path, "--size", "64,64", "--rgb", "--round-trippable-rgb"
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot be combined", result.stderr)
+            self.assertFalse(path.exists())
+
     def test_invalid_sizes_do_not_create_output(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "image.tif"

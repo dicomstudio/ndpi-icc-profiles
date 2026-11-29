@@ -26,6 +26,35 @@ def parse_tile_size(value):
     return tile_width, tile_length
 
 
+def _rgb_pixel_data(start_pixel, pixel_count, total_pixels):
+    denominator = total_pixels - 1
+    pixels = bytearray(pixel_count * 3)
+    if denominator <= 0:
+        return pixels
+    for offset, pixel in enumerate(range(start_pixel, start_pixel + pixel_count)):
+        color = (pixel * 0xFFFFFF + denominator // 2) // denominator
+        pixels[offset * 3] = color >> 16
+        pixels[offset * 3 + 1] = (color >> 8) & 0xFF
+        pixels[offset * 3 + 2] = color & 0xFF
+    return pixels
+
+
+def _rgb_tile_data(width, height, tile_width, tile_length, tile_index, tiles_across):
+    tile = bytearray(tile_width * tile_length * 3)
+    x_start = tile_index % tiles_across * tile_width
+    y_start = tile_index // tiles_across * tile_length
+    visible_width = min(tile_width, width - x_start)
+    for row in range(min(tile_length, height - y_start)):
+        pixels = _rgb_pixel_data(
+            (y_start + row) * width + x_start,
+            visible_width,
+            width * height,
+        )
+        start = row * tile_width * 3
+        tile[start:start + len(pixels)] = pixels
+    return tile
+
+
 @contextmanager
 def _allow_generated_image_size(size):
     from PIL import Image
@@ -149,10 +178,17 @@ def main():
         action="store_true",
         help="JPEG-only workaround: write a verified RGB tuple per MCU (implies --jpeg)",
     )
+    parser.add_argument(
+        "--rgb",
+        action="store_true",
+        help="write a row-major color ramp through RGB values from black to white",
+    )
     parser.add_argument("--force", action="store_true", help="replace an existing TIFF file")
     args = parser.parse_args()
     width, height = args.size
 
+    if args.rgb and args.round_trippable_rgb:
+        parser.error("--rgb cannot be combined with --round-trippable-rgb")
     jpeg = args.jpeg or args.round_trippable_rgb
     if args.tile is not None and jpeg:
         parser.error("--tile cannot be combined with JPEG options")
@@ -183,7 +219,14 @@ def main():
             if not colors:
                 parser.error("Pillow found no round-trippable RGB tuples for this image size")
             round_trippable_color_count = len(colors) // 3
-        image = Image.new("RGB", (width, height), (0, 0, 0))
+        image = (
+            Image.frombytes(
+                "RGB", (width, height),
+                _rgb_pixel_data(0, width * height, width * height),
+            )
+            if args.rgb
+            else Image.new("RGB", (width, height), (0, 0, 0))
+        )
         if colors is not None:
             for index in range(mcus_across * mcus_down):
                 x = index % mcus_across * 8
@@ -298,6 +341,19 @@ def main():
                 output.write(struct.pack(f"<{amount}I", *sizes))
         if jpeg_data is not None:
             output.write(jpeg_data)
+        elif args.rgb:
+            if tiled:
+                for tile_index in range(tile_count):
+                    output.write(_rgb_tile_data(
+                        width, height, tile_width, tile_length, tile_index, tiles_across
+                    ))
+                    if tile_index < tile_count - 1 and tile_padding:
+                        output.write(b"\0")
+            else:
+                for row in range(height):
+                    output.write(_rgb_pixel_data(row * width, width, width * height))
+                    if row < height - 1 and strip_padding:
+                        output.write(b"\0")
         else:
             block = bytes(1024 * 1024)
             remaining = (

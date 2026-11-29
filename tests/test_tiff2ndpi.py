@@ -160,7 +160,7 @@ class SignatureTests(unittest.TestCase):
                     target = Path(temp) / f"output-{tile_size}.ndpi"
                     subprocess.run(
                         [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
-                         "--size", "17,19", "--tile", tile_size],
+                         "--size", "17,19", "--tile", tile_size, "--rgb"],
                         check=True,
                     )
                     source_data = bytearray(source.read_bytes())
@@ -189,15 +189,10 @@ class SignatureTests(unittest.TestCase):
                         )
                     )
                     tile_bytes = tile_width * tile_length * 3
-                    expected_tiles = []
-                    for index, offset in enumerate(source_offsets):
-                        tile_data = bytes(
-                            (byte_index * 37 + index * 53) % 256
-                            for byte_index in range(tile_bytes)
-                        )
-                        source_data[offset:offset + tile_bytes] = tile_data
-                        expected_tiles.append(tile_data)
-                    source.write_bytes(source_data)
+                    expected_tiles = [
+                        bytes(source_data[offset:offset + tile_bytes])
+                        for offset in source_offsets
+                    ]
                     target.write_bytes(b"existing")
                     result = subprocess.run(
                         [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),

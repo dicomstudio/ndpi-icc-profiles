@@ -27,9 +27,9 @@ The script checks the ICC header, preserves each filename, and writes a
 wheel metadata does not declare a license; pass `--license` only when you know
 the correct license label.
 
-### Generate a black TIFF
+### Generate a TIFF
 
-Generate an uncompressed, 8-bit RGB Classic TIFF:
+Generate an uncompressed, 8-bit RGB Classic TIFF (black by default):
 
 ```powershell
 poetry run generate-tiff .\black.tif
@@ -38,6 +38,15 @@ poetry run generate-tiff .\black.tif
 Use `--tile TW,TL` (for example, `--tile 256,256`) to write tiled output.
 Tile dimensions must be multiples of 16; tiled output cannot be combined with
 `--jpeg` or `--round-trippable-rgb`.
+
+Use `--rgb` to fill the image with a row-major color ramp through packed
+24-bit RGB values, from `0x000000` to `0xFFFFFF`. The fixed step is based on
+the image's pixel count (`0xFFFFFF / (pixel_count - 1)`, rounded to the
+nearest packed value); a one-pixel image is black. Unlike a grayscale ramp,
+the RGB channels vary independently across the image. This works with
+uncompressed, JPEG, and tiled output. JPEG compression can alter the ramp's
+pixel values; tiled TIFF output can be converted losslessly to JPEG XR by
+`tiff2ndpi`.
 
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
 and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
