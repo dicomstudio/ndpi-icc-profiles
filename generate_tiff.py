@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate an RGB Classic TIFF, optionally with JPEG compression or tiling."""
+"""Generate a Classic TIFF, optionally with JPEG compression or tiling."""
 
 import argparse
 from contextlib import contextmanager
@@ -171,7 +171,7 @@ def main():
         type=int,
         choices=(8, 16),
         default=8,
-        help="bits per RGB sample (8 or 16; default: 8)",
+        help="bits per sample (8 or 16; default: 8)",
     )
     parser.add_argument("--jpeg", action="store_true", help="compress the image with JPEG")
     parser.add_argument(
@@ -190,6 +190,11 @@ def main():
         action="store_true",
         help="write a row-major color ramp through RGB values from black to white",
     )
+    parser.add_argument(
+        "--grayscale",
+        action="store_true",
+        help="write a single-sample black grayscale image",
+    )
     parser.add_argument("--force", action="store_true", help="replace an existing TIFF file")
     args = parser.parse_args()
     width, height = args.size
@@ -200,16 +205,19 @@ def main():
         parser.error("--bit-depth 16 currently supports only black, uncompressed output")
     if args.rgb and args.round_trippable_rgb:
         parser.error("--rgb cannot be combined with --round-trippable-rgb")
+    if args.grayscale and (args.rgb or args.round_trippable_rgb):
+        parser.error("--grayscale cannot be combined with RGB options")
     jpeg = args.jpeg or args.round_trippable_rgb
     if args.tile is not None and jpeg:
         parser.error("--tile cannot be combined with JPEG options")
     tiled = args.tile is not None
-    entry_count = 11 if jpeg else 10 if tiled else 9
+    samples_per_pixel = 1 if args.grayscale else 3
+    entry_count = 11 if jpeg and not args.grayscale else 10 if tiled else 9
     bits_offset = 8 + 2 + entry_count * 12 + 4
-    reference_offset = bits_offset + 6
-    pixel_offset = reference_offset + (48 if jpeg else 0)
+    reference_offset = bits_offset + (6 if samples_per_pixel == 3 else 0)
+    pixel_offset = reference_offset + (48 if jpeg and not args.grayscale else 0)
     bytes_per_sample = args.bit_depth // 8
-    pixel_bytes = width * height * 3 * bytes_per_sample
+    pixel_bytes = width * height * samples_per_pixel * bytes_per_sample
     if width > 0xFFFFFFFF or height > 0xFFFFFFFF or pixel_offset + pixel_bytes > 0xFFFFFFFF:
         parser.error("image is too large for Classic TIFF")
 
@@ -237,7 +245,7 @@ def main():
                 _rgb_pixel_data(0, width * height, width * height),
             )
             if args.rgb
-            else Image.new("RGB", (width, height), (0, 0, 0))
+            else Image.new("L" if args.grayscale else "RGB", (width, height), 0)
         )
         if colors is not None:
             for index in range(mcus_across * mcus_down):
@@ -270,7 +278,7 @@ def main():
         tiles_across = (width + tile_width - 1) // tile_width
         tiles_down = (height + tile_length - 1) // tile_length
         tile_count = tiles_across * tiles_down
-        tile_bytes = tile_width * tile_length * 3 * bytes_per_sample
+        tile_bytes = tile_width * tile_length * samples_per_pixel * bytes_per_sample
         tile_padding = tile_bytes % 2 if tile_count > 1 else 0
         data_offset = pixel_offset + (tile_count * 8 if tile_count > 1 else 0)
         total_data_size = tile_count * tile_bytes + (tile_count - 1) * tile_padding
@@ -279,7 +287,7 @@ def main():
     else:
         rows_per_strip = height if jpeg else 1
         strip_count = (height + rows_per_strip - 1) // rows_per_strip
-        full_strip_size = rows_per_strip * width * 3 * bytes_per_sample
+        full_strip_size = rows_per_strip * width * samples_per_pixel * bytes_per_sample
         strip_padding = full_strip_size % 2 if strip_count > 1 else 0
         data_offset = pixel_offset + (strip_count * 8 if strip_count > 1 else 0)
         if data_offset + pixel_bytes + (strip_count - 1) * strip_padding > 0xFFFFFFFF:
@@ -288,13 +296,13 @@ def main():
     entries = [
         (256, 4, 1, width),
         (257, 4, 1, height),
-        (258, 3, 3, bits_offset),
+        (258, 3, samples_per_pixel, args.bit_depth if args.grayscale else bits_offset),
         (259, 3, 1, 7 if jpeg else 1),
-        (262, 3, 1, 6 if jpeg else 2),
+        (262, 3, 1, 1 if args.grayscale else 6 if jpeg else 2),
     ]
     if tiled:
         entries.extend((
-            (277, 3, 1, 3),
+            (277, 3, 1, samples_per_pixel),
             (322, 4, 1, tile_width),
             (323, 4, 1, tile_length),
             (324, 4, tile_count, arrays_offset if tile_count > 1 else data_offset),
@@ -304,12 +312,12 @@ def main():
     else:
         entries.extend((
             (273, 4, strip_count, arrays_offset if strip_count > 1 else data_offset),
-            (277, 3, 1, 3),
+            (277, 3, 1, samples_per_pixel),
             (278, 3, 1, rows_per_strip),
             (279, 4, strip_count,
              arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes),
         ))
-    if jpeg:
+    if jpeg and not args.grayscale:
         entries.append((530, 3, 2, 0x00010001))
         entries.append((532, 5, 6, reference_offset))
     chroma_black = 128
@@ -317,10 +325,10 @@ def main():
         output.write(struct.pack("<2sHIH", b"II", 42, 8, entry_count))
         for entry in entries:
             output.write(struct.pack("<HHII", *entry))
-        output.write(struct.pack(
-            "<I3H", 0, args.bit_depth, args.bit_depth, args.bit_depth
-        ))
-        if jpeg:
+        output.write(struct.pack("<I", 0))
+        if not args.grayscale:
+            output.write(struct.pack("<3H", args.bit_depth, args.bit_depth, args.bit_depth))
+        if jpeg and not args.grayscale:
             output.write(
                 struct.pack(
                     "<12I", 0, 1, 255, 1, chroma_black, 1, 255, 1,
@@ -350,7 +358,7 @@ def main():
                 amount = min(4096, strip_count - start)
                 sizes = [
                     min(rows_per_strip, height - index * rows_per_strip)
-                    * width * 3 * bytes_per_sample
+                    * width * samples_per_pixel * bytes_per_sample
                     for index in range(start, start + amount)
                 ]
                 output.write(struct.pack(f"<{amount}I", *sizes))

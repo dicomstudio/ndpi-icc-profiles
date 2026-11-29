@@ -164,6 +164,78 @@ class TestGenerateTiff(unittest.TestCase):
                     self.assertIn("only black, uncompressed", result.stderr)
                     self.assertFalse(path.exists())
 
+    def test_grayscale_black_strips_and_tiles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for bit_depth in (8, 16):
+                for width, height, tile_size in (
+                    (3, 1, None), (3, 2, None),
+                    (3, 2, "16,16"), (17, 19, "16,16"),
+                ):
+                    with self.subTest(bit_depth=bit_depth, size=(width, height),
+                                      tile=tile_size):
+                        path = Path(directory) / f"gray-{bit_depth}-{width}-{height}-{tile_size}.tif"
+                        options = [
+                            "--grayscale", "--bit-depth", str(bit_depth),
+                            "--size", f"{width},{height}",
+                        ]
+                        if tile_size:
+                            options.extend(("--tile", tile_size))
+                        result = self.run_tool(path, *options)
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        data = path.read_bytes()
+                        count = struct.unpack_from("<H", data, 8)[0]
+                        tags = {
+                            tag: (kind, n, value)
+                            for tag, kind, n, value in (
+                                struct.unpack_from("<HHII", data, 10 + 12 * index)
+                                for index in range(count)
+                            )
+                        }
+                        self.assertEqual(tags[258], (3, 1, bit_depth))
+                        self.assertEqual(tags[262], (3, 1, 1))
+                        self.assertEqual(tags[277], (3, 1, 1))
+                        offset_tag, size_tag = (324, 325) if tile_size else (273, 279)
+                        chunk_count = tags[offset_tag][1]
+                        if chunk_count == 1:
+                            offsets, sizes = (tags[offset_tag][2],), (tags[size_tag][2],)
+                        else:
+                            offsets = struct.unpack_from(
+                                f"<{chunk_count}I", data, tags[offset_tag][2]
+                            )
+                            sizes = struct.unpack_from(
+                                f"<{chunk_count}I", data, tags[size_tag][2]
+                            )
+                        expected_size = (256 if tile_size else width) * bit_depth // 8
+                        self.assertEqual(sizes, (expected_size,) * chunk_count)
+                        for offset, size in zip(offsets, sizes):
+                            self.assertEqual(data[offset:offset + size], bytes(size))
+                        self.assertEqual(offsets[-1] + sizes[-1], len(data))
+                        with Image.open(path) as image:
+                            self.assertEqual(image.size, (width, height))
+                            self.assertEqual(image.getextrema(), (0, 0))
+
+    def test_grayscale_jpeg_and_incompatible_rgb_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "gray.tif"
+            result = self.run_tool(path, "--size", "17,19", "--grayscale", "--jpeg")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with Image.open(path) as image:
+                self.assertEqual(image.mode, "L")
+                self.assertEqual(image.tag_v2[258], (8,))
+                self.assertEqual(image.tag_v2[259], 7)
+                self.assertEqual(image.tag_v2[262], 1)
+                self.assertEqual(image.tag_v2[277], 1)
+                self.assertNotIn(530, image.tag_v2)
+                self.assertNotIn(532, image.tag_v2)
+                self.assertEqual(image.getextrema(), (0, 0))
+            for option in ("--rgb", "--round-trippable-rgb"):
+                with self.subTest(option=option):
+                    path.write_bytes(b"existing")
+                    result = self.run_tool(path, "--grayscale", option, "--force")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("cannot be combined", result.stderr)
+                    self.assertEqual(path.read_bytes(), b"existing")
+
     def test_bit_depth_accepts_only_8_or_16(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "invalid.tif"

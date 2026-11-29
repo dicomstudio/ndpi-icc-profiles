@@ -39,6 +39,15 @@ Use `--bit-depth 8|16` to choose the bits per sample (default: 8). Sixteen-bit
 output is currently limited to black, uncompressed images; it can be tiled but
 cannot be combined with `--rgb`, `--jpeg`, or `--round-trippable-rgb`.
 
+Use `--grayscale` for a single-sample black image instead of RGB, for example:
+
+```powershell
+poetry run generate-tiff --grayscale --bit-depth 16 --tile 256,256 gray16.tiff
+```
+
+Grayscale supports uncompressed strips or tiles at either bit depth and JPEG
+at 8 bits. It cannot be combined with `--rgb` or `--round-trippable-rgb`.
+
 Use `--tile TW,TL` (for example, `--tile 256,256`) to write tiled output.
 Tile dimensions must be multiples of 16; tiled output cannot be combined with
 `--jpeg` or `--round-trippable-rgb`.
@@ -53,7 +62,8 @@ pixel values; tiled TIFF output can be converted losslessly to JPEG XR by
 `tiff2ndpi`.
 
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
-and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
+for RGB images or a single grayscale component, and quality 100. JPEG output
+includes restart markers and
 requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the
 complete JPEG bitstream is written to the strip without a separate JPEGTables
 tag (347).
