@@ -150,6 +150,122 @@ class SignatureTests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 repair(source, target, authcode=True)
 
+    def test_converts_uncompressed_tiled_tiff_to_jpegxr(self):
+        import imagecodecs
+
+        with tempfile.TemporaryDirectory() as temp:
+            for tile_size in ("16,16", "32,32"):
+                with self.subTest(tile_size=tile_size):
+                    source = Path(temp) / f"source-{tile_size}.tiff"
+                    target = Path(temp) / f"output-{tile_size}.ndpi"
+                    subprocess.run(
+                        [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                         "--size", "17,19", "--tile", tile_size],
+                        check=True,
+                    )
+                    source_data = bytearray(source.read_bytes())
+                    source_directory = struct.unpack_from("<I", source_data, 4)[0]
+                    source_count = struct.unpack_from("<H", source_data, source_directory)[0]
+                    source_tags = {
+                        tag: (kind, amount, value)
+                        for tag, kind, amount, value in (
+                            struct.unpack_from(
+                                "<HHII", source_data,
+                                source_directory + 2 + 12 * index,
+                            )
+                            for index in range(source_count)
+                        )
+                    }
+                    tile_width, tile_length = (int(value) for value in tile_size.split(","))
+                    tile_count = (
+                        (17 + tile_width - 1) // tile_width
+                        * ((19 + tile_length - 1) // tile_length)
+                    )
+                    source_offsets = (
+                        (source_tags[324][2],)
+                        if tile_count == 1
+                        else struct.unpack_from(
+                            f"<{tile_count}I", source_data, source_tags[324][2]
+                        )
+                    )
+                    tile_bytes = tile_width * tile_length * 3
+                    expected_tiles = []
+                    for index, offset in enumerate(source_offsets):
+                        tile_data = bytes(
+                            (byte_index * 37 + index * 53) % 256
+                            for byte_index in range(tile_bytes)
+                        )
+                        source_data[offset:offset + tile_bytes] = tile_data
+                        expected_tiles.append(tile_data)
+                    source.write_bytes(source_data)
+                    target.write_bytes(b"existing")
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                         str(target), "--model", "C13210", "--force"],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("compression 22610", result.stdout)
+
+                    data = target.read_bytes()
+                    directory = struct.unpack_from("<I", data, 4)[0]
+                    count = struct.unpack_from("<H", data, directory)[0]
+                    tags = {
+                        tag: (kind, amount, value)
+                        for tag, kind, amount, value in (
+                            struct.unpack_from("<HHII", data, directory + 2 + 12 * index)
+                            for index in range(count)
+                        )
+                    }
+                    self.assertEqual(tags[259], (3, 1, 22610))
+                    self.assertEqual(tags[322], (4, 1, tile_width))
+                    self.assertEqual(tags[323], (4, 1, tile_length))
+                    self.assertEqual(tags[324][:2], (4, tile_count))
+                    self.assertEqual(tags[325][:2], (4, tile_count))
+                    for strip_tag in (273, 278, 279, 65428, 65426):
+                        self.assertNotIn(strip_tag, tags)
+
+                    if tile_count == 1:
+                        offsets = (tags[324][2],)
+                        sizes = (tags[325][2],)
+                    else:
+                        offsets = struct.unpack_from(
+                            f"<{tile_count}I", data, tags[324][2]
+                        )
+                        sizes = struct.unpack_from(
+                            f"<{tile_count}I", data, tags[325][2]
+                        )
+                    self.assertEqual(len(offsets), tile_count)
+                    for offset, size, tile_data in zip(offsets, sizes, expected_tiles):
+                        encoded_tile = data[offset:offset + size]
+                        self.assertTrue(encoded_tile.startswith(b"II\xbc"))
+                        decoded = imagecodecs.jpegxr_decode(encoded_tile)
+                        self.assertEqual(decoded.shape, (tile_length, tile_width, 3))
+                        self.assertEqual(decoded.tobytes(), tile_data)
+                    model_tag = tags[272]
+                    self.assertEqual(
+                        data[model_tag[2]:model_tag[2] + model_tag[1]],
+                        b"C13210\0",
+                    )
+
+    def test_jpegxr_tile_output_rejects_authcode(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.tiff"
+            target = Path(temp) / "output.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "17,19", "--tile", "16,16"],
+                check=True,
+            )
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                 str(target), "--authcode"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Authcode calculation", result.stderr)
+            self.assertFalse(target.exists())
+
     def test_rejects_invalid_restart_markers(self):
         with tempfile.TemporaryDirectory() as temp:
             source = Path(temp) / "source.tiff"

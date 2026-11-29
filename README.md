@@ -44,10 +44,12 @@ and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
 requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the
 complete JPEG bitstream is written to the strip without a separate JPEGTables
 tag (347).
-`--round-trippable-rgb` implies `--jpeg`. The script samples the RGB space
-using at most one candidate per actual MCU, keeps only tuples that Pillow's
-JPEG decoder round-trips exactly, and cycles those tuples across the MCU grid.
-It verifies the final JPEG pixels before writing the TIFF.
+`--round-trippable-rgb` is a JPEG-only workaround (a hack), not a general
+image-quality mode; it implies `--jpeg` and is only valid for JPEG output.
+The script samples the RGB space using at most one candidate per actual MCU,
+keeps only tuples that Pillow's JPEG decoder round-trips exactly, and cycles
+those tuples across the MCU grid. It verifies the final JPEG pixels before
+writing the TIFF.
 The uncompressed mode uses only the Python standard library.
 
 ### Set a TIFF tag
@@ -82,16 +84,27 @@ zero; pass `--authcode` to calculate the image signature:
 poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi --authcode
 ```
 
+For an uncompressed tiled RGB TIFF, `tiff2ndpi` encodes each tile as JPEG XR
+and writes compression tag 259 as 22610. For example:
+
+```powershell
+poetry run tiff2ndpi --model C13210 --force .\black.tiff .\black.ndpi
+```
+
 The output must not already exist unless `--force` is provided. For files with existing signatures, the
 script updates tag 65428 and skips directories without it. If no signature
 exists, it can add tags 65426 and 65428 to a single-directory TIFF containing
 one baseline YCbCr 4:4:4 JPEG strip with at least six restart intervals, such
 as a TIFF generated with `generate-tiff --jpeg`. It validates the JPEG DRI
 and RST markers and copies the JPEG data unchanged; it does not re-encode.
-Older generated TIFFs without restart markers must be regenerated.
+Older generated TIFFs without restart markers must be regenerated. It can also
+convert a single-directory, uncompressed 8-bit RGB tiled TIFF to JPEG XR tiles
+(compression 22610) using `imagecodecs`; `--authcode` is not supported for
+JPEG XR output.
 
-The script supports little-endian files smaller than 4 GiB with scalar LONG
-strip offset and size tags. It rejects 64-bit restart-offset tables and other
+The script supports little-endian Classic TIFF files smaller than 4 GiB. JPEG
+strip inputs require scalar LONG strip offset and size tags; tiled inputs must
+be uncompressed, 8-bit RGB. It rejects 64-bit restart-offset tables and other
 unsupported layouts. Adding the signature does not add other NDPI metadata or
 guarantee compatibility with NDPI viewers. The script does not repair damaged
 JPEG data or restart tables.

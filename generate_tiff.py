@@ -147,7 +147,7 @@ def main():
     parser.add_argument(
         "--round-trippable-rgb",
         action="store_true",
-        help="write a verified RGB tuple per JPEG MCU (implies --jpeg)",
+        help="JPEG-only workaround: write a verified RGB tuple per MCU (implies --jpeg)",
     )
     parser.add_argument("--force", action="store_true", help="replace an existing TIFF file")
     args = parser.parse_args()

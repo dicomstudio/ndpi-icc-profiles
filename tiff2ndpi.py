@@ -1,4 +1,4 @@
-"""Recalculate the NDP.view2 JPEG restart-index image signature."""
+"""Copy TIFF/NDPI files, recalculate signatures, or encode tiled TIFFs as JPEG XR."""
 
 import argparse
 import os
@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import struct
 import tempfile
-from typing import BinaryIO, List, Optional, Tuple
+from typing import BinaryIO, Dict, List, Optional, Tuple
 
 
 def _read_at(stream: BinaryIO, offset: int, size: int, file_size: int) -> bytes:
@@ -194,10 +194,190 @@ def _encode_model(model: str) -> bytes:
         raise ValueError("Model must contain only ASCII characters") from error
 
 
+def _add_jpegxr_tiled(
+    source: BinaryIO,
+    output_path: Path,
+    file_size: int,
+    entries: List[Tuple[int, int, int, int]],
+    tags: Dict[int, Tuple[int, int, int, int]], model: bytes, force: bool,
+) -> None:
+    if file_size >= 1 << 32:
+        raise ValueError("NDPI files of 4 GiB or larger are not supported")
+    if _read_at(source, 0, 4, file_size) != b"II*\0":
+        raise ValueError("Expected a little-endian classic TIFF/NDPI file")
+    if 65420 in tags:
+        raise ValueError("Converting existing NDPI tile offsets is not supported")
+    if any(tag in tags for tag in (273, 278, 279)):
+        raise ValueError("Tiled TIFF must not contain strip tags")
+    for tag in (256, 257, 322, 323):
+        if tag not in tags or tags[tag][1:3] != (4, 1):
+            raise ValueError(f"TIFF tag {tag} must be a scalar LONG")
+    if 259 not in tags or tags[259][1:3] != (3, 1) or tags[259][3] != 1:
+        raise ValueError("Only uncompressed tiled TIFF input is supported")
+    for tag, expected in ((262, 2), (277, 3)):
+        if tag not in tags or tags[tag][1:3] != (3, 1) or tags[tag][3] != expected:
+            raise ValueError(f"TIFF tag {tag} must be {expected} for RGB tile conversion")
+    if 258 not in tags or tags[258][1:3] != (3, 3):
+        raise ValueError("TIFF tag 258 must specify three 8-bit samples")
+    bits = _read_at(source, tags[258][3], 6, file_size)
+    if struct.unpack("<3H", bits) != (8, 8, 8):
+        raise ValueError("Only 8-bit RGB tiled TIFF input is supported")
+    if 284 in tags and (tags[284][1:3] != (3, 1) or tags[284][3] != 1):
+        raise ValueError("Planar TIFF tile data is not supported")
+
+    width, height = tags[256][3], tags[257][3]
+    tile_width, tile_length = tags[322][3], tags[323][3]
+    if not width or not height or not tile_width or not tile_length:
+        raise ValueError("TIFF image and tile dimensions must be positive")
+    if tile_width % 16 or tile_length % 16:
+        raise ValueError("TIFF tile dimensions must be multiples of 16")
+    tiles_across = (width + tile_width - 1) // tile_width
+    tiles_down = (height + tile_length - 1) // tile_length
+    tile_count = tiles_across * tiles_down
+    tile_bytes = tile_width * tile_length * 3
+    for tag in (324, 325):
+        if tag not in tags or tags[tag][1:3] != (4, tile_count):
+            raise ValueError(f"TIFF tag {tag} must contain {tile_count} LONG values")
+
+    def long_values(tag: int) -> List[int]:
+        _, _, amount, value = tags[tag]
+        if amount == 1:
+            return [value]
+        raw = _read_at(source, value, amount * 4, file_size)
+        return list(struct.unpack(f"<{amount}I", raw))
+
+    tile_offsets = long_values(324)
+    tile_bytecounts = long_values(325)
+    if any(bytecount != tile_bytes for bytecount in tile_bytecounts):
+        raise ValueError("Uncompressed TIFF tile byte counts do not match tile dimensions")
+
+    try:
+        import imagecodecs
+        import numpy as np
+    except ImportError as error:
+        raise ValueError("JPEG XR tile conversion requires imagecodecs and numpy") from error
+
+    encoded_sizes = []
+    with tempfile.TemporaryFile() as encoded_tiles:
+        for index, (offset, bytecount) in enumerate(zip(tile_offsets, tile_bytecounts)):
+            raw_tile = _read_at(source, offset, bytecount, file_size)
+            tile = np.frombuffer(raw_tile, dtype=np.uint8).reshape(
+                (tile_length, tile_width, 3)
+            )
+            try:
+                # imagecodecs uses level=0.0 to select lossless JPEG XR.
+                encoded = imagecodecs.jpegxr_encode(tile, level=0.0)
+            except imagecodecs.JpegxrError as error:
+                raise ValueError(f"JPEG XR encoding failed: {error}") from error
+            if not isinstance(encoded, bytes) or not encoded:
+                raise ValueError("JPEG XR encoder returned an empty tile")
+            encoded_sizes.append(len(encoded))
+            encoded_tiles.write(encoded)
+            if index < tile_count - 1 and len(encoded) % 2:
+                encoded_tiles.write(b"\0")
+
+        arrays_offset = file_size + file_size % 2
+        arrays_size = tile_count * 8 if tile_count > 1 else 0
+        data_offset = arrays_offset + arrays_size
+        output_offsets = []
+        cursor = data_offset
+        for index, encoded_size in enumerate(encoded_sizes):
+            output_offsets.append(cursor)
+            cursor += encoded_size
+            if index < tile_count - 1 and encoded_size % 2:
+                cursor += 1
+
+        resolution_offset = cursor + cursor % 2
+        resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
+        model_offset = resolution_offset + len(resolution_data)
+        directory_offset = model_offset + len(model)
+        directory_offset += directory_offset % 2
+        replacements = {
+            259: (259, 3, 1, 22610),
+            324: (
+                324, 4, tile_count,
+                arrays_offset if tile_count > 1 else output_offsets[0],
+            ),
+            325: (
+                325, 4, tile_count,
+                arrays_offset + 4 * tile_count if tile_count > 1 else encoded_sizes[0],
+            ),
+        }
+        new_entries = []
+        for entry in entries:
+            tag = entry[0]
+            if tag in (272, 282, 283, 296, 65421, 273, 278, 279):
+                continue
+            new_entries.append(replacements.get(tag, entry))
+        new_entries.extend((
+            (272, 2, len(model), model_offset),
+            (282, 5, 1, resolution_offset),
+            (283, 5, 1, resolution_offset + 8),
+            (296, 3, 1, 3),
+            (65421, 11, 1, 0x3F800000),
+        ))
+        new_entries.sort()
+        directory_size = 2 + len(new_entries) * 12 + 4
+        if (len(new_entries) > 65535
+                or directory_offset + directory_size >= 1 << 32):
+            raise ValueError("Output is too large for Classic TIFF")
+
+        temporary = None
+        if force:
+            descriptor, temporary_name = tempfile.mkstemp(
+                prefix=f".{output_path.name}.", suffix=".tmp", dir=output_path.parent
+            )
+            os.close(descriptor)
+            temporary = Path(temporary_name)
+            output = temporary.open("wb")
+        else:
+            output = output_path.open("xb")
+        try:
+            with output:
+                source.seek(0)
+                shutil.copyfileobj(source, output)
+                if file_size % 2:
+                    output.write(b"\0")
+                if tile_count > 1:
+                    for start in range(0, tile_count, 4096):
+                        amount = min(4096, tile_count - start)
+                        output.write(struct.pack(
+                            f"<{amount}I", *output_offsets[start:start + amount]
+                        ))
+                    for start in range(0, tile_count, 4096):
+                        amount = min(4096, tile_count - start)
+                        output.write(struct.pack(
+                            f"<{amount}I", *encoded_sizes[start:start + amount]
+                        ))
+                encoded_tiles.seek(0)
+                shutil.copyfileobj(encoded_tiles, output)
+                if cursor % 2:
+                    output.write(b"\0")
+                output.write(resolution_data)
+                output.write(model)
+                if len(model) % 2:
+                    output.write(b"\0")
+                output.write(struct.pack("<H", len(new_entries)))
+                for entry in new_entries:
+                    output.write(struct.pack("<HHII", *entry))
+                output.write(struct.pack("<I", 0))
+                output.seek(4)
+                output.write(struct.pack("<I", directory_offset))
+            if temporary is not None:
+                os.replace(temporary, output_path)
+        except OSError:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+            elif output_path.exists():
+                output_path.unlink()
+            raise
+    return None
+
+
 def _add_missing_signature(
     source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0",
     authcode: bool = False,
-) -> Tuple[int, None, int]:
+) -> Optional[Tuple[int, None, int]]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
     header = _read_at(source, 0, 8, size)
@@ -214,6 +394,13 @@ def _add_missing_signature(
         raise ValueError("Duplicate TIFF tags are not supported")
     if 330 in tags:
         raise ValueError("Adding a signature to SubIFD files is not supported")
+    if any(tag in tags for tag in (322, 323, 324, 325)):
+        if authcode:
+            raise ValueError("Authcode calculation is not supported for JPEG XR tile output")
+        _add_jpegxr_tiled(
+            source, output_path, size, entries, tags, model, force
+        )
+        return None
     ndpi = 65420 in tags
     extensions = {}
     if ndpi:
@@ -325,7 +512,7 @@ def repair(
     input_path: Path, output_path: Path, force: bool = False, model: str = "NONE",
     authcode: bool = False,
 ) -> List[Tuple[int, Optional[int], int]]:
-    """Copy the input to a new file, adding or replacing image signatures."""
+    """Copy an input TIFF/NDPI, adding signatures or converting uncompressed tiles."""
     model_data = _encode_model(model)
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Input and output paths must be different")
@@ -334,10 +521,11 @@ def repair(
             source, require_signatures=False, authcode=authcode
         )
         if not signatures:
-            return [_add_missing_signature(
+            added_signature = _add_missing_signature(
                 source, output_path, force=force, model=model_data,
                 authcode=authcode,
-            )]
+            )
+            return [] if added_signature is None else [added_signature]
         source.seek(0)
         temporary = None
         if force:
@@ -368,7 +556,10 @@ def repair(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Copy a TIFF or NDPI file and add or recalculate tag 65428 signatures."
+        description=(
+            "Copy a TIFF or NDPI file, recalculate tag 65428 signatures, "
+            "or convert uncompressed RGB tiles to JPEG XR."
+        )
     )
     parser.add_argument("input", type=Path)
     parser.add_argument("output", type=Path, help="output TIFF or NDPI file")
@@ -390,6 +581,8 @@ def main() -> None:
         )
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
+    if not signatures:
+        print("Converted uncompressed TIFF tiles to JPEG XR (compression 22610)")
     for offset, old, new in signatures:
         if old is None:
             print(f"{offset:#x}: added {new:#010x}")
