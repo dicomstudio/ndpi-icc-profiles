@@ -92,7 +92,7 @@ class TestGenerateTiff(unittest.TestCase):
     def test_default_and_custom_size(self):
         with tempfile.TemporaryDirectory() as directory:
             for index, (args, width, height) in enumerate((
-                ((), 1920, 1216),
+                ((), 1920, 1200),
                 (("--size", "3,2"), 3, 2),
                 (("--size", "(1, 5)"), 1, 5),
             )):

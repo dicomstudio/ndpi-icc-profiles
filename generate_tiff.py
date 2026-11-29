@@ -126,9 +126,9 @@ def main():
     parser.add_argument(
         "--size",
         type=parse_size,
-        default=(1920, 1216),
+        default=(1920, 1200),
         metavar="X,Y",
-        help="image width and height (default: 1920,1216)",
+        help="image width and height (default: 1920,1200)",
     )
     parser.add_argument("--jpeg", action="store_true", help="compress the image with JPEG")
     parser.add_argument(

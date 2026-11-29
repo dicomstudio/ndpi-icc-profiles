@@ -32,7 +32,7 @@ the correct license label.
 Generate an uncompressed, 8-bit RGB Classic TIFF:
 
 ```powershell
-poetry run generate-tiff .\black.tif --size 1920,1216
+poetry run generate-tiff .\black.tif
 ```
 
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
