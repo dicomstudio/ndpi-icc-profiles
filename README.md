@@ -29,19 +29,25 @@ the correct license label.
 
 ### Generate a black TIFF
 
-Generate an uncompressed, 8-bit RGB Classic TIFF using only Python:
+Generate an uncompressed, 8-bit RGB Classic TIFF:
 
 ```powershell
 poetry run generate-tiff .\black.tif --size 1920,1216
 ```
 
+Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
+and quality 100. Pillow generates the JPEG data; the TIFF structure is
+written by the script, with shared JPEG tables in tag 347. The uncompressed
+mode uses only the Python standard library.
+
 The script can also be run directly with `python .\generate_tiff.py`.
 The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
-as `"(640,480)"`. The output file must not already exist. Strip offset and
-byte-count tags are included to locate the pixel data. As requested,
-ReferenceBlackWhite is stored as six LONG values (0, 255 for each channel),
-rather than the RATIONAL type specified by TIFF 6.0; some readers may reject
-or ignore this tag.
+as `"(640,480)"`. JPEG dimensions are limited to 65500 pixels per axis.
+The output file must not already exist unless `--force` is provided to
+overwrite it. Strip offset and byte-count tags are included to locate the pixel
+data. RowsPerStrip is a SHORT; uncompressed images taller than 65535 pixels
+use multiple strips. ReferenceBlackWhite contains six RATIONAL values: 0 and
+255 for each RGB channel, or 0, 255, 128, 255, 128, 255 for YCbCr.
 
 ### Set a TIFF tag
 

@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 license = "MIT"
 dependencies = [
     "iccdev>=2.3.2.5",
+    "pillow>=10.2.0",
 ]
 
 [project.scripts]
