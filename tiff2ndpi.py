@@ -211,6 +211,7 @@ def _add_jpegxr_tiled(
     model: bytes,
     filter_set: Optional[bytes],
     force: bool,
+    compat: bool,
 ) -> None:
     if file_size >= 1 << 32:
         raise ValueError("NDPI files of 4 GiB or larger are not supported")
@@ -239,6 +240,8 @@ def _add_jpegxr_tiled(
     )
     if sample_bits not in ((8,) * samples_per_pixel, (16,) * samples_per_pixel):
         raise ValueError("Only uniform 8-bit or 16-bit grayscale or RGB tiled TIFF input is supported")
+    if compat and (samples_per_pixel != 1 or sample_bits != (16,)):
+        raise ValueError("--compat requires uncompressed 16-bit grayscale tiled TIFF input")
     if 339 in tags:
         _, sample_type, sample_count, sample_value = tags[339]
         if sample_type != 3 or sample_count not in (1, samples_per_pixel):
@@ -317,7 +320,13 @@ def _add_jpegxr_tiled(
             if index < tile_count - 1 and encoded_size % 2:
                 cursor += 1
 
-        resolution_offset = cursor + cursor % 2
+        bits_offset = cursor + cursor % 2
+        compat_data = b""
+        if compat:
+            compat_data = struct.pack("<3H", 8, 8, 8)
+            if 339 in tags:
+                compat_data += struct.pack("<3H", 1, 1, 1)
+        resolution_offset = bits_offset + len(compat_data)
         resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
         model_offset = resolution_offset + len(resolution_data)
         filter_set_offset = model_offset + len(model)
@@ -338,6 +347,14 @@ def _add_jpegxr_tiled(
                 arrays_offset + 4 * tile_count if tile_count > 1 else encoded_sizes[0],
             ),
         }
+        if compat:
+            replacements.update({
+                258: (258, 3, 3, bits_offset),
+                262: (262, 3, 1, 2),
+                277: (277, 3, 1, 3),
+            })
+            if 339 in tags:
+                replacements[339] = (339, 3, 3, bits_offset + 6)
         new_entries = []
         for entry in entries:
             tag = entry[0]
@@ -392,6 +409,7 @@ def _add_jpegxr_tiled(
                 shutil.copyfileobj(encoded_tiles, output)
                 if cursor % 2:
                     output.write(b"\0")
+                output.write(compat_data)
                 output.write(resolution_data)
                 output.write(model)
                 if filter_set is not None:
@@ -419,7 +437,7 @@ def _add_jpegxr_tiled(
 
 def _add_missing_signature(
     source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0",
-    authcode: bool = False, filter_set: Optional[bytes] = None,
+    authcode: bool = False, filter_set: Optional[bytes] = None, compat: bool = False,
 ) -> Optional[Tuple[int, None, int]]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -441,9 +459,11 @@ def _add_missing_signature(
         if authcode:
             raise ValueError("Authcode calculation is not supported for JPEG XR tile output")
         _add_jpegxr_tiled(
-            source, output_path, size, entries, tags, model, filter_set, force
+            source, output_path, size, entries, tags, model, filter_set, force, compat
         )
         return None
+    if compat:
+        raise ValueError("--compat requires uncompressed 16-bit grayscale tiled TIFF input")
     ndpi = 65420 in tags
     extensions = {}
     if ndpi:
@@ -568,7 +588,7 @@ def _add_missing_signature(
 
 def repair(
     input_path: Path, output_path: Path, force: bool = False, model: str = "NONE",
-    authcode: bool = False, filter_set: Optional[str] = None,
+    authcode: bool = False, filter_set: Optional[str] = None, compat: bool = False,
 ) -> List[Tuple[int, Optional[int], int]]:
     """Copy an input TIFF/NDPI, adding metadata or converting uncompressed tiles."""
     model_data = _encode_model(model)
@@ -582,12 +602,14 @@ def repair(
         signatures = find_signatures(
             source, require_signatures=False, authcode=authcode
         )
+        if signatures and compat:
+            raise ValueError("--compat requires uncompressed 16-bit grayscale tiled TIFF input")
         if signatures and filter_set_data is not None:
             raise ValueError("--filter_set can only be used when adding NDPI metadata")
         if not signatures:
             added_signature = _add_missing_signature(
                 source, output_path, force=force, model=model_data,
-                authcode=authcode, filter_set=filter_set_data,
+                authcode=authcode, filter_set=filter_set_data, compat=compat,
             )
             return [] if added_signature is None else [added_signature]
         source.seek(0)
@@ -641,16 +663,27 @@ def main() -> None:
         "--filter_set",
         help="ASCII FilterSet tag value (tag 65434)",
     )
+    parser.add_argument(
+        "--compat", action="store_true",
+        help="report 16-bit grayscale JPEG XR tiles as 8-bit RGB in TIFF metadata",
+    )
     args = parser.parse_args()
     try:
         signatures = repair(
             args.input, args.output, force=args.force, model=args.model,
-            authcode=args.authcode, filter_set=args.filter_set,
+            authcode=args.authcode, filter_set=args.filter_set, compat=args.compat,
         )
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
     if not signatures:
         print("Converted uncompressed TIFF tiles to JPEG XR (compression 22610)")
+    if args.compat:
+        print(
+            "Compatibility mode: TIFF metadata falsely reports 8-bit RGB "
+            "(BitsPerSample=8,8,8; SamplesPerPixel=3; PhotometricInterpretation=RGB; "
+            "SampleFormat=unsigned per channel if present). "
+            "JPEG XR tiles remain 16-bit grayscale."
+        )
     for offset, old, new in signatures:
         if old is None:
             print(f"{offset:#x}: added {new:#010x}")

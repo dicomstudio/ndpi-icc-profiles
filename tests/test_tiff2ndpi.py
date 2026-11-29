@@ -385,6 +385,7 @@ class SignatureTests(unittest.TestCase):
                         capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertNotIn("Compatibility mode:", result.stdout)
                     output = target.read_bytes()
                     out_directory = struct.unpack_from("<I", output, 4)[0]
                     out_count = struct.unpack_from("<H", output, out_directory)[0]
@@ -492,6 +493,139 @@ class SignatureTests(unittest.TestCase):
                             decoded = imagecodecs.jpegxr_decode(output[offset:offset + size])
                             self.assertEqual(decoded.dtype, dtype)
                             np.testing.assert_array_equal(decoded, tile)
+
+    def test_compat_reports_rgb8_without_changing_grayscale16_tiles(self):
+        import imagecodecs
+        import numpy as np
+
+        with tempfile.TemporaryDirectory() as temp:
+            for tile_size in (16, 32):
+                with self.subTest(tile_size=tile_size):
+                    source = Path(temp) / f"source-{tile_size}.tiff"
+                    normal = Path(temp) / f"normal-{tile_size}.ndpi"
+                    compat = Path(temp) / f"compat-{tile_size}.ndpi"
+                    subprocess.run(
+                        [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                         "--size", "17,19", "--tile", f"{tile_size},{tile_size}",
+                         "--grayscale", "--bit-depth", "16"],
+                        check=True,
+                    )
+
+                    def read_tags(data):
+                        directory = struct.unpack_from("<I", data, 4)[0]
+                        count = struct.unpack_from("<H", data, directory)[0]
+                        return {
+                            tag: (kind, amount, value)
+                            for tag, kind, amount, value in (
+                                struct.unpack_from("<HHII", data, directory + 2 + 12 * i)
+                                for i in range(count)
+                            )
+                        }
+
+                    source_data = bytearray(source.read_bytes())
+                    source_tags = read_tags(source_data)
+                    tile_count = source_tags[324][1]
+
+                    def values(data, tag):
+                        _, amount, value = tag
+                        return ((value,) if amount == 1
+                                else struct.unpack_from(f"<{amount}I", data, value))
+
+                    expected = []
+                    for index, offset in enumerate(values(source_data, source_tags[324])):
+                        tile = ((np.arange(tile_size * tile_size, dtype=np.uint32) * 317
+                                 + index * 7919) % 65536).astype("<u2")
+                        source_data[offset:offset + tile.nbytes] = tile.tobytes()
+                        expected.append(tile.reshape(tile_size, tile_size))
+                    if tile_size == 32:
+                        directory = len(source_data) + len(source_data) % 2
+                        source_data.extend(b"\0" * (directory - len(source_data)))
+                        entries = sorted(
+                            [(tag, *entry) for tag, entry in source_tags.items()]
+                            + [(339, 3, 1, 1)]
+                        )
+                        source_data.extend(struct.pack("<H", len(entries)))
+                        for entry in entries:
+                            source_data.extend(struct.pack("<HHII", *entry))
+                        source_data.extend(struct.pack("<I", 0))
+                        struct.pack_into("<I", source_data, 4, directory)
+                    source.write_bytes(source_data)
+                    repair(source, normal)
+                    compat.write_bytes(b"existing")
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                         str(compat), "--compat", "--force", "--model", "C13210"],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Compatibility mode: TIFF metadata falsely reports 8-bit RGB", result.stdout)
+                    self.assertIn("BitsPerSample=8,8,8", result.stdout)
+                    self.assertIn("SamplesPerPixel=3", result.stdout)
+                    self.assertIn("PhotometricInterpretation=RGB", result.stdout)
+                    self.assertIn("SampleFormat=unsigned per channel if present", result.stdout)
+                    self.assertIn("JPEG XR tiles remain 16-bit grayscale", result.stdout)
+                    data = compat.read_bytes()
+                    tags = read_tags(data)
+                    self.assertEqual(tags[258][:2], (3, 3))
+                    self.assertEqual(struct.unpack_from("<3H", data, tags[258][2]), (8, 8, 8))
+                    self.assertEqual(tags[262], (3, 1, 2))
+                    self.assertEqual(tags[277], (3, 1, 3))
+                    self.assertEqual(tags[259], (3, 1, 22610))
+                    if tile_size == 32:
+                        self.assertEqual(tags[339][:2], (3, 3))
+                        self.assertEqual(
+                            struct.unpack_from("<3H", data, tags[339][2]), (1, 1, 1)
+                        )
+                    normal_data = normal.read_bytes()
+                    normal_tags = read_tags(normal_data)
+                    compat_offsets = values(data, tags[324])
+                    compat_sizes = values(data, tags[325])
+                    normal_offsets = values(normal_data, normal_tags[324])
+                    normal_sizes = values(normal_data, normal_tags[325])
+                    self.assertEqual(len(compat_offsets), tile_count)
+                    self.assertEqual(compat_sizes, normal_sizes)
+                    for offset, size, normal_offset, tile in zip(
+                        compat_offsets, compat_sizes, normal_offsets, expected
+                    ):
+                        encoded = data[offset:offset + size]
+                        self.assertEqual(encoded, normal_data[normal_offset:normal_offset + size])
+                        decoded = imagecodecs.jpegxr_decode(encoded)
+                        self.assertEqual(decoded.dtype, np.dtype("uint16"))
+                        np.testing.assert_array_equal(decoded, tile)
+                    self.assertEqual(source.read_bytes(), source_data)
+
+    def test_compat_rejects_other_input_layouts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            target = Path(temp) / "output.ndpi"
+            for name, options in (
+                ("gray8", ["--grayscale"]),
+                ("rgb16", ["--bit-depth", "16"]),
+                ("rgb8", []),
+            ):
+                with self.subTest(name=name):
+                    source = Path(temp) / f"{name}.tiff"
+                    subprocess.run(
+                        [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                         "--size", "16,16", "--tile", "16,16", *options],
+                        check=True,
+                    )
+                    with self.assertRaisesRegex(ValueError, "--compat.*16-bit grayscale"):
+                        repair(source, target, compat=True)
+                    self.assertFalse(target.exists())
+            jpeg = Path(temp) / "jpeg.tiff"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(jpeg),
+                 "--size", "64,64", "--jpeg"],
+                check=True,
+            )
+            with self.assertRaisesRegex(ValueError, "--compat.*16-bit grayscale"):
+                repair(jpeg, target, compat=True)
+            self.assertFalse(target.exists())
+            signed = Path(temp) / "signed.ndpi"
+            repair(jpeg, signed)
+            with self.assertRaisesRegex(ValueError, "--compat.*16-bit grayscale"):
+                repair(signed, target, compat=True)
+            self.assertFalse(target.exists())
 
     def test_rejects_invalid_grayscale_tile_layouts(self):
         with tempfile.TemporaryDirectory() as temp:

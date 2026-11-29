@@ -126,6 +126,18 @@ grayscale or RGB tiled TIFF
 to lossless JPEG XR tiles (compression 22610) using `imagecodecs`; `--authcode`
 is not supported for JPEG XR output.
 
+For 16-bit grayscale tiled input, `--compat` writes TIFF metadata reporting
+8-bit RGB (BitsPerSample 8,8,8, SamplesPerPixel 3, RGB photometric
+interpretation) for NDP.view compatibility. The JPEG XR tiles remain lossless
+16-bit grayscale; the metadata deliberately misrepresents their contents and
+other TIFF readers may not handle the output. The flag is rejected for other
+input layouts. On success, the command prints a warning describing the
+metadata and the actual tile format.
+
+```powershell
+poetry run tiff2ndpi --model C13210 --compat --force .\gray16.tiff .\gray16.ndpi
+```
+
 The script supports little-endian Classic TIFF files smaller than 4 GiB. JPEG
 strip inputs require scalar LONG strip offset and size tags; tiled inputs must
 be uncompressed, unsigned 8-bit or 16-bit black-is-zero grayscale or RGB. It rejects 64-bit restart-offset
