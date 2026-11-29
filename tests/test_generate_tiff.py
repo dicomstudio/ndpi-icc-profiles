@@ -1,4 +1,5 @@
 import io
+import re
 import struct
 import subprocess
 import sys
@@ -146,10 +147,10 @@ class TestGenerateTiff(unittest.TestCase):
             for args in ((), ("--jpeg",)):
                 with self.subTest(args=args):
                     path.write_bytes(b"existing" * 1000)
-                    result = self.run_tool(path, "--size", "3,2", "--force", *args)
+                    result = self.run_tool(path, "--size", "17,19", "--force", *args)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     with Image.open(path) as image:
-                        self.assertEqual(image.size, (3, 2))
+                        self.assertEqual(image.size, (17, 19))
                         self.assertEqual(image.convert("RGB").getextrema(), ((0, 0),) * 3)
                         self.assertEqual(image.tag_v2[273][0] + image.tag_v2[279][0],
                                          path.stat().st_size)
@@ -164,7 +165,7 @@ class TestGenerateTiff(unittest.TestCase):
 
     def test_jpeg_strip_and_tiff_decode(self):
         with tempfile.TemporaryDirectory() as directory:
-            for width, height in ((3, 2), (17, 19), (1920, 1216)):
+            for width, height in ((41, 1), (1, 41), (17, 19), (1920, 1216)):
                 with self.subTest(width=width, height=height):
                     path = Path(directory) / f"{width}.tif"
                     result = self.run_tool(path, "--size", f"{width},{height}", "--jpeg")
@@ -198,6 +199,17 @@ class TestGenerateTiff(unittest.TestCase):
                     self.assertEqual(strip[:2], b"\xff\xd8")
                     self.assertEqual(strip[-2:], b"\xff\xd9")
                     self.assertTrue({0xC4, 0xDB}.isdisjoint(jpeg_header_markers(strip)))
+                    dri = strip.index(b"\xff\xdd")
+                    self.assertEqual(strip[dri + 2:dri + 4], b"\0\x04")
+                    interval = struct.unpack_from(">H", strip, dri + 4)[0]
+                    self.assertEqual(interval, (width + 7) // 8 if height > 40 else 1)
+                    scan = strip.index(b"\xff\xda")
+                    scan += 2 + struct.unpack_from(">H", strip, scan + 2)[0]
+                    markers = [match.group(0)[1] for match in
+                               re.finditer(rb"\xff[\xd0-\xd7]", strip[scan:])]
+                    blocks = ((width + 7) // 8) * ((height + 7) // 8)
+                    self.assertEqual(len(markers), (blocks - 1) // interval)
+                    self.assertEqual(markers, [0xD0 + index % 8 for index in range(len(markers))])
                     with Image.open(io.BytesIO(tables[:-2] + strip[2:])) as jpeg:
                         self.assertEqual(jpeg.format, "JPEG")
                         self.assertEqual(jpeg.size, (width, height))
@@ -223,6 +235,20 @@ class TestGenerateTiff(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("JPEG dimensions", result.stderr)
             self.assertFalse(path.exists())
+
+    def test_jpeg_rejects_too_few_restart_intervals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "image.tif"
+            for size in ("1,1", "3,2", "8,40"):
+                with self.subTest(size=size):
+                    result = self.run_tool(path, "--size", size, "--jpeg")
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("at least six", result.stderr)
+                    self.assertFalse(path.exists())
+            path.write_bytes(b"existing")
+            result = self.run_tool(path, "--size", "1,1", "--jpeg", "--force")
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(path.read_bytes(), b"existing")
 
     def test_split_rejects_invalid_jpeg(self):
         for data in (b"", b"\xff\xd8\xff\xd9", b"\xff\xd8\xff\xdb\x00\x01\xff\xd9"):

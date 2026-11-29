@@ -88,11 +88,14 @@ def main():
     if args.jpeg:
         if width > 65500 or height > 65500:
             parser.error("JPEG dimensions must not exceed 65500 pixels")
+        if ((width + 7) // 8) * ((height + 7) // 8) < 6:
+            parser.error("JPEG image must contain at least six 8x8 blocks for restart markers")
         from PIL import Image
 
         with Image.new("RGB", (width, height), (0, 0, 0)) as image:
             buffer = io.BytesIO()
-            image.save(buffer, format="JPEG", subsampling=0, quality=100)
+            restart = {"restart_marker_rows": 1} if height > 40 else {"restart_marker_blocks": 1}
+            image.save(buffer, format="JPEG", subsampling=0, quality=100, **restart)
             jpeg_tables, jpeg_data = split_jpeg_tables(buffer.getvalue())
         pixel_offset += len(jpeg_tables) + len(jpeg_tables) % 2
         pixel_bytes = len(jpeg_data)

@@ -1,10 +1,17 @@
 import io
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 
+from PIL import Image
+
 from tiff2ndpi import _signature, find_signatures, repair
+
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class SignatureTests(unittest.TestCase):
@@ -46,6 +53,145 @@ class SignatureTests(unittest.TestCase):
             _signature(io.BytesIO(b"\0" * 100), 100, 0, 100, [0] * 6)
         with self.assertRaisesRegex(ValueError, "Cycle"):
             find_signatures(io.BytesIO(b"II\x2a\x00\x08\x00\x00\x00\x00\x00\x08\x00\x00\x00"))
+
+    def test_signs_generated_tiff_without_changing_jpeg(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, target = Path(temp) / "black.tiff", Path(temp) / "black.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"], check=True,
+            )
+            original = source.read_bytes()
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source), str(target)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("added", result.stdout)
+            self.assertEqual(source.read_bytes(), original)
+            output = target.read_bytes()
+            self.assertEqual(output[8:len(original)], original[8:])
+            with target.open("rb") as stream:
+                signatures = find_signatures(stream)
+                self.assertEqual(signatures[0][1], signatures[0][2])
+            with Image.open(source) as before, Image.open(target) as after:
+                self.assertEqual(after.size, before.size)
+                self.assertEqual(after.convert("RGB").getextrema(), ((0, 0),) * 3)
+                self.assertEqual(after.tag_v2[65428], signatures[0][2])
+                self.assertGreaterEqual(len(after.tag_v2[65426]), 6)
+                self.assertEqual(after.tag_v2[273], before.tag_v2[273])
+                self.assertEqual(after.tag_v2[279], before.tag_v2[279])
+                start, length = before.tag_v2[273][0], before.tag_v2[279][0]
+                self.assertEqual(output[start:start + length], original[start:start + length])
+            with self.assertRaises(FileExistsError):
+                repair(source, target)
+
+    def test_rejects_invalid_restart_markers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.tiff"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"], check=True,
+            )
+            original = source.read_bytes()
+            with Image.open(source) as image:
+                start = image.tag_v2[273][0]
+            dri = original.index(b"\xff\xdd", start)
+            restart = original.index(b"\xff\xd0", start)
+            for name, changes in (
+                ("missing-dri", {dri + 1: 0xFE}),
+                ("wrong-dri", {dri + 4: 0, dri + 5: 1}),
+                ("wrong-rst", {restart + 1: 0xD4}),
+            ):
+                with self.subTest(name=name):
+                    damaged = bytearray(original)
+                    for position, value in changes.items():
+                        damaged[position] = value
+                    bad = Path(temp) / f"{name}.tiff"
+                    output = Path(temp) / f"{name}.ndpi"
+                    bad.write_bytes(damaged)
+                    with self.assertRaisesRegex(ValueError, "DRI|restart"):
+                        repair(bad, output)
+                    self.assertFalse(output.exists())
+
+    def test_signs_minimum_jpeg_block_layouts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            for width, height in ((1, 41), (41, 1)):
+                with self.subTest(width=width, height=height):
+                    source = Path(temp) / f"{width}.tiff"
+                    target = Path(temp) / f"{width}.ndpi"
+                    subprocess.run(
+                        [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                         "--size", f"{width},{height}", "--jpeg"], check=True,
+                    )
+                    repair(source, target)
+                    with Image.open(target) as image:
+                        self.assertEqual(len(image.tag_v2[65426]), 6)
+                        self.assertEqual(image.convert("RGB").getextrema(), ((0, 0),) * 3)
+
+    def test_validates_existing_restart_index(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, signed = Path(temp) / "source.tiff", Path(temp) / "signed.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"], check=True,
+            )
+            repair(source, signed)
+            data = bytearray(signed.read_bytes())
+            directory = struct.unpack_from("<I", data, 4)[0]
+            count = struct.unpack_from("<H", data, directory)[0]
+            positions = {}
+            for index in range(count):
+                position = directory + 2 + index * 12
+                tag, _, _, value = struct.unpack_from("<HHII", data, position)
+                positions[tag] = (position, value)
+            struct.pack_into("<H", data, positions[65428][0], 65429)
+            unsigned = Path(temp) / "unsigned.tiff"
+            unsigned.write_bytes(data)
+            repaired = Path(temp) / "repaired.ndpi"
+            repair(unsigned, repaired)
+            with repaired.open("rb") as stream:
+                self.assertEqual(find_signatures(stream)[0][1], find_signatures(stream)[0][2])
+            data[positions[65426][1]] ^= 1
+            unsigned.write_bytes(data)
+            bad_output = Path(temp) / "bad.ndpi"
+            with self.assertRaisesRegex(ValueError, "65426"):
+                repair(unsigned, bad_output)
+            self.assertFalse(bad_output.exists())
+
+    def test_adds_signature_to_single_directory_ndpi(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source, signed = Path(temp) / "source.tiff", Path(temp) / "signed.ndpi"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"], check=True,
+            )
+            repair(source, signed)
+            data = bytearray(signed.read_bytes())
+            directory = struct.unpack_from("<I", data, 4)[0]
+            count = struct.unpack_from("<H", data, directory)[0]
+            for index in range(count):
+                position = directory + 2 + index * 12
+                if struct.unpack_from("<H", data, position)[0] == 65428:
+                    struct.pack_into("<HHII", data, position, 65420, 3, 1, 1)
+                    break
+            else:
+                self.fail("signature tag missing")
+            data[8:12] = bytes(4)
+            data.extend(bytes(4 + count * 4))
+            unsigned = Path(temp) / "unsigned.ndpi"
+            unsigned.write_bytes(data)
+            target = Path(temp) / "repaired.ndpi"
+            repair(unsigned, target)
+            result = target.read_bytes()
+            new_directory = struct.unpack_from("<Q", result, 4)[0]
+            new_count = struct.unpack_from("<H", result, new_directory)[0]
+            extension_start = new_directory + 2 + new_count * 12 + 8
+            self.assertEqual(result[extension_start:extension_start + new_count * 4],
+                             bytes(new_count * 4))
+            with target.open("rb") as stream:
+                signatures = find_signatures(stream)
+                self.assertEqual(signatures[0][1], signatures[0][2])
 
 
 if __name__ == "__main__":

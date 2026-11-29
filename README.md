@@ -36,9 +36,10 @@ poetry run generate-tiff .\black.tif --size 1920,1216
 ```
 
 Add `--jpeg` to use JPEG compression for the image strip, with YCbCr 4:4:4
-and quality 100. Pillow generates the JPEG data; the TIFF structure is
-written by the script, with shared JPEG tables in tag 347. The uncompressed
-mode uses only the Python standard library.
+and quality 100. JPEG output includes restart markers for `tiff2ndpi` and
+requires at least six 8x8 MCU blocks. Pillow generates the JPEG data; the
+TIFF structure is written by the script, with shared JPEG tables in tag 347.
+The uncompressed mode uses only the Python standard library.
 
 The script can also be run directly with `python .\generate_tiff.py`.
 The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
@@ -64,7 +65,7 @@ and left unchanged; the tool does not add tags. It validates the directory
 chain and matching tag types before writing. Tag 65428 is an unsigned
 32-bit integer in the inspected NDPI samples.
 
-### Repair an NDPI image signature
+### Add or repair an NDPI image signature
 
 The NDP.view2 investigation was undertaken to support interoperability with
 independently developed software, in the context of Article L122-6-1 of the
@@ -80,12 +81,19 @@ checksum of the complete image. To recalculate it without changing the input:
 poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi
 ```
 
-The output must not already exist. The script copies the file and changes
-only the existing tag 65428 values; directories without that tag are skipped.
-It supports little-endian files smaller than 4 GiB with scalar LONG strip
-offset and size tags and at least six LONG restart offsets per signed
-directory. It rejects 64-bit restart-offset tables and other unsupported
-layouts. It does not repair damaged JPEG data or restart tables.
+The output must not already exist. For files with existing signatures, the
+script updates tag 65428 and skips directories without it. If no signature
+exists, it can add tags 65426 and 65428 to a single-directory TIFF containing
+one baseline YCbCr 4:4:4 JPEG strip with at least six restart intervals, such
+as a TIFF generated with `generate-tiff --jpeg`. It validates the JPEG DRI
+and RST markers and copies the JPEG data unchanged; it does not re-encode.
+Older generated TIFFs without restart markers must be regenerated.
+
+The script supports little-endian files smaller than 4 GiB with scalar LONG
+strip offset and size tags. It rejects 64-bit restart-offset tables and other
+unsupported layouts. Adding the signature does not add other NDPI metadata or
+guarantee compatibility with NDPI viewers. The script does not repair damaged
+JPEG data or restart tables.
 
 In NDP.view2 2.10.0.18 (executable SHA-256
 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),
