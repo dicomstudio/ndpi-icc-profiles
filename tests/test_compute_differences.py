@@ -52,6 +52,33 @@ class ComputeDifferencesTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "dimensions differ"):
                 compute_rmse(first, second)
 
+    def test_applies_icc_profile_to_first_image(self):
+        from unittest import mock
+
+        from PIL import ImageCms, ImageOps
+
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "one.tiff"
+            second = Path(directory) / "second.tiff"
+            profile = Path(directory) / "srgb.icc"
+            profile.write_bytes(
+                ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+            )
+            self.save_image(first, (1, 1), [(200, 100, 50)])
+            self.save_image(second, (1, 1), [(200, 100, 50)])
+            self.assertEqual(compute_rmse(first, second, profile), 0.0)
+
+            with mock.patch.object(
+                ImageCms, "applyTransform", lambda image, _: ImageOps.invert(image)
+            ):
+                self.assertAlmostEqual(
+                    compute_rmse(first, second, profile),
+                    math.sqrt(((55 - 200) ** 2 + (155 - 100) ** 2 + (205 - 50) ** 2) / 3),
+                )
+
+            with self.assertRaisesRegex(ValueError, "Invalid ICC profile"):
+                compute_rmse(first, second, first)
+
     def test_compares_jpeg_and_uncompressed_tiff(self):
         with tempfile.TemporaryDirectory() as directory:
             jpeg = Path(directory) / "jpeg.tiff"

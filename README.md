@@ -60,6 +60,14 @@ one decoded image is staged in a temporary file to limit memory use.
 The output reports RMSE on the 8-bit RGB range (0–255), as well as a percentage
 of the maximum possible value; 0 means the images are identical.
 
+Use `--icc-profile` to apply an existing ICC profile to the first TIFF before
+comparing: its pixels are converted from that profile to sRGB, and the second
+TIFF is used as is.
+
+```powershell
+poetry run compute-differences --icc-profile .\profile.icc .\one.tiff .\second.tiff
+```
+
 The script can also be run directly with `python .\generate_tiff.py`.
 The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
 as `"(640,480)"`. JPEG dimensions are limited to 65500 pixels per axis.

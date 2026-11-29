@@ -2,6 +2,7 @@
 """Compute the RGB pixel RMSE between two TIFF images."""
 
 import argparse
+import io
 from contextlib import contextmanager
 import math
 from pathlib import Path
@@ -43,24 +44,41 @@ def _open_rgb_tiff(path, expected_size=None):
             Image.MAX_IMAGE_PIXELS = original_limit
 
 
-def _write_rgb_rows(image, destination, rows_per_chunk=64):
+def _build_icc_transform(icc_profile):
+    from PIL import ImageCms
+
+    try:
+        source = ImageCms.ImageCmsProfile(io.BytesIO(Path(icc_profile).read_bytes()))
+        return ImageCms.buildTransform(
+            source, ImageCms.createProfile("sRGB"), "RGB", "RGB"
+        )
+    except (ImageCms.PyCMSError, OSError) as error:
+        raise ValueError(f"Invalid ICC profile {icc_profile}: {error}") from error
+
+
+def _write_rgb_rows(image, destination, rows_per_chunk=64, transform=None):
+    from PIL import ImageCms
+
     width, height = image.size
     for top in range(0, height, rows_per_chunk):
         box = (0, top, width, min(top + rows_per_chunk, height))
         rows = image.crop(box)
         try:
+            if transform is not None:
+                rows = ImageCms.applyTransform(rows, transform)
             destination.write(rows.tobytes())
         finally:
             rows.close()
 
 
-def compute_rmse(one: Path, second: Path) -> float:
+def compute_rmse(one: Path, second: Path, icc_profile: Path = None) -> float:
     from PIL import Image, ImageChops, ImageStat
 
+    transform = _build_icc_transform(icc_profile) if icc_profile else None
     with tempfile.TemporaryFile(mode="w+b") as first_pixels:
         with _open_rgb_tiff(one) as first:
             first_size = first.size
-            _write_rgb_rows(first, first_pixels)
+            _write_rgb_rows(first, first_pixels, transform=transform)
 
         first_pixels.seek(0)
         squared_error = 0
@@ -91,9 +109,17 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("one", type=Path, help="first TIFF file")
     parser.add_argument("second", type=Path, help="second TIFF file")
+    parser.add_argument(
+        "--icc-profile",
+        type=Path,
+        help="existing ICC profile describing the first TIFF; the first image "
+        "is converted from this profile to sRGB before computing the RMSE",
+    )
     args = parser.parse_args()
+    if args.icc_profile is not None and not args.icc_profile.is_file():
+        parser.error(f"ICC profile does not exist: {args.icc_profile}")
     try:
-        rmse = compute_rmse(args.one, args.second)
+        rmse = compute_rmse(args.one, args.second, args.icc_profile)
     except (OSError, ValueError) as error:
         parser.exit(1, f"Error: {error}\n")
     maximum_rmse = 255
