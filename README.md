@@ -46,6 +46,20 @@ JPEG decoder round-trips exactly, and cycles those tuples across the MCU grid.
 It verifies the final JPEG pixels before writing the TIFF.
 The uncompressed mode uses only the Python standard library.
 
+### Compare TIFF images
+
+Compute the pixel-wise RGB root mean square error between two single-image
+TIFF files:
+
+```powershell
+poetry run compute-differences .\one.tiff .\second.tiff
+```
+
+The images must have matching dimensions. Rows are processed in chunks, and
+one decoded image is staged in a temporary file to limit memory use.
+The output reports RMSE on the 8-bit RGB range (0–255), as well as a percentage
+of the maximum possible value; 0 means the images are identical.
+
 The script can also be run directly with `python .\generate_tiff.py`.
 The default size is 1920 by 1216; `--size` also accepts a quoted tuple such
 as `"(640,480)"`. JPEG dimensions are limited to 65500 pixels per axis.
