@@ -229,10 +229,21 @@ def _add_jpegxr_tiled(
         if tag not in tags or tags[tag][1:3] != (3, 1) or tags[tag][3] != expected:
             raise ValueError(f"TIFF tag {tag} must be {expected} for RGB tile conversion")
     if 258 not in tags or tags[258][1:3] != (3, 3):
-        raise ValueError("TIFF tag 258 must specify three 8-bit samples")
+        raise ValueError("TIFF tag 258 must specify three RGB sample bit depths")
     bits = _read_at(source, tags[258][3], 6, file_size)
-    if struct.unpack("<3H", bits) != (8, 8, 8):
-        raise ValueError("Only 8-bit RGB tiled TIFF input is supported")
+    sample_bits = struct.unpack("<3H", bits)
+    if sample_bits not in ((8, 8, 8), (16, 16, 16)):
+        raise ValueError("Only uniform 8-bit or 16-bit RGB tiled TIFF input is supported")
+    if 339 in tags:
+        _, sample_type, sample_count, sample_value = tags[339]
+        if sample_type != 3 or sample_count not in (1, 3):
+            raise ValueError("TIFF SampleFormat must specify unsigned integer samples")
+        sample_formats = (
+            (sample_value & 0xFFFF,) if sample_count == 1
+            else struct.unpack("<3H", _read_at(source, sample_value, 6, file_size))
+        )
+        if any(sample_format != 1 for sample_format in sample_formats):
+            raise ValueError("TIFF SampleFormat must specify unsigned integer samples")
     if 284 in tags and (tags[284][1:3] != (3, 1) or tags[284][3] != 1):
         raise ValueError("Planar TIFF tile data is not supported")
 
@@ -245,7 +256,7 @@ def _add_jpegxr_tiled(
     tiles_across = (width + tile_width - 1) // tile_width
     tiles_down = (height + tile_length - 1) // tile_length
     tile_count = tiles_across * tiles_down
-    tile_bytes = tile_width * tile_length * 3
+    tile_bytes = tile_width * tile_length * 3 * (sample_bits[0] // 8)
     for tag in (324, 325):
         if tag not in tags or tags[tag][1:3] != (4, tile_count):
             raise ValueError(f"TIFF tag {tag} must contain {tile_count} LONG values")
@@ -272,7 +283,8 @@ def _add_jpegxr_tiled(
     with tempfile.TemporaryFile() as encoded_tiles:
         for index, (offset, bytecount) in enumerate(zip(tile_offsets, tile_bytecounts)):
             raw_tile = _read_at(source, offset, bytecount, file_size)
-            tile = np.frombuffer(raw_tile, dtype=np.uint8).reshape(
+            dtype = np.uint8 if sample_bits[0] == 8 else np.dtype("<u2")
+            tile = np.frombuffer(raw_tile, dtype=dtype).reshape(
                 (tile_length, tile_width, 3)
             )
             try:
