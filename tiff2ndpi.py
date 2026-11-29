@@ -185,13 +185,21 @@ def _restart_offsets(stream: BinaryIO, start: int, length: int, file_size: int,
     return offsets
 
 
-def _encode_model(model: str) -> bytes:
-    if "\0" in model:
-        raise ValueError("Model must not contain NUL characters")
+def _encode_ascii_tag_value(value: str, tag_name: str) -> bytes:
+    if "\0" in value:
+        raise ValueError(f"{tag_name} must not contain NUL characters")
     try:
-        return model.encode("ascii") + b"\0"
+        return value.encode("ascii") + b"\0"
     except UnicodeEncodeError as error:
-        raise ValueError("Model must contain only ASCII characters") from error
+        raise ValueError(f"{tag_name} must contain only ASCII characters") from error
+
+
+def _encode_model(model: str) -> bytes:
+    return _encode_ascii_tag_value(model, "Model")
+
+
+def _ascii_tag_entry(tag: int, value: bytes, data_offset: int) -> Tuple[int, int, int, int]:
+    return tag, 2, len(value), data_offset
 
 
 def _add_jpegxr_tiled(
@@ -199,7 +207,10 @@ def _add_jpegxr_tiled(
     output_path: Path,
     file_size: int,
     entries: List[Tuple[int, int, int, int]],
-    tags: Dict[int, Tuple[int, int, int, int]], model: bytes, force: bool,
+    tags: Dict[int, Tuple[int, int, int, int]],
+    model: bytes,
+    filter_set: Optional[bytes],
+    force: bool,
 ) -> None:
     if file_size >= 1 << 32:
         raise ValueError("NDPI files of 4 GiB or larger are not supported")
@@ -290,7 +301,12 @@ def _add_jpegxr_tiled(
         resolution_offset = cursor + cursor % 2
         resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
         model_offset = resolution_offset + len(resolution_data)
-        directory_offset = model_offset + len(model)
+        filter_set_offset = model_offset + len(model)
+        if filter_set is not None:
+            filter_set_offset += filter_set_offset % 2
+            directory_offset = filter_set_offset + len(filter_set)
+        else:
+            directory_offset = filter_set_offset
         directory_offset += directory_offset % 2
         replacements = {
             259: (259, 3, 1, 22610),
@@ -308,6 +324,8 @@ def _add_jpegxr_tiled(
             tag = entry[0]
             if tag in (272, 282, 283, 296, 65421, 273, 278, 279):
                 continue
+            if filter_set is not None and tag == 65434:
+                continue
             new_entries.append(replacements.get(tag, entry))
         new_entries.extend((
             (272, 2, len(model), model_offset),
@@ -316,6 +334,8 @@ def _add_jpegxr_tiled(
             (296, 3, 1, 3),
             (65421, 11, 1, 0x3F800000),
         ))
+        if filter_set is not None:
+            new_entries.append(_ascii_tag_entry(65434, filter_set, filter_set_offset))
         new_entries.sort()
         directory_size = 2 + len(new_entries) * 12 + 4
         if (len(new_entries) > 65535
@@ -355,7 +375,11 @@ def _add_jpegxr_tiled(
                     output.write(b"\0")
                 output.write(resolution_data)
                 output.write(model)
-                if len(model) % 2:
+                if filter_set is not None:
+                    if output.tell() % 2:
+                        output.write(b"\0")
+                    output.write(filter_set)
+                if output.tell() % 2:
                     output.write(b"\0")
                 output.write(struct.pack("<H", len(new_entries)))
                 for entry in new_entries:
@@ -376,7 +400,7 @@ def _add_jpegxr_tiled(
 
 def _add_missing_signature(
     source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0",
-    authcode: bool = False,
+    authcode: bool = False, filter_set: Optional[bytes] = None,
 ) -> Optional[Tuple[int, None, int]]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -398,7 +422,7 @@ def _add_missing_signature(
         if authcode:
             raise ValueError("Authcode calculation is not supported for JPEG XR tile output")
         _add_jpegxr_tiled(
-            source, output_path, size, entries, tags, model, force
+            source, output_path, size, entries, tags, model, filter_set, force
         )
         return None
     ndpi = 65420 in tags
@@ -446,10 +470,17 @@ def _add_missing_signature(
     resolution_offset = index_offset + len(index_data)
     resolution_data = struct.pack("<IIII", 1, 1, 1, 1)
     model_offset = resolution_offset + len(resolution_data)
-    directory_offset = model_offset + len(model)
+    filter_set_offset = model_offset + len(model)
+    if filter_set is not None:
+        filter_set_offset += filter_set_offset % 2
+        directory_offset = filter_set_offset + len(filter_set)
+    else:
+        directory_offset = filter_set_offset
+    directory_offset += directory_offset % 2
     new_entries = [
         entry for entry in entries
         if entry[0] not in (272, 282, 283, 296, 65421)
+        and (filter_set is None or entry[0] != 65434)
     ]
     new_entries.append((272, 2, len(model), model_offset))
     new_entries.append((282, 5, 1, resolution_offset))
@@ -457,6 +488,8 @@ def _add_missing_signature(
     new_entries.append((296, 3, 1, 3))
     new_entries.append((65421, 11, 1, 0x3F800000))
     new_entries.append((65428, 4, 1, value))
+    if filter_set is not None:
+        new_entries.append(_ascii_tag_entry(65434, filter_set, filter_set_offset))
     if index_data:
         new_entries.append((65426, 4, len(offsets), index_offset))
     new_entries.sort()
@@ -487,6 +520,12 @@ def _add_missing_signature(
             output.write(index_data)
             output.write(resolution_data)
             output.write(model)
+            if filter_set is not None:
+                if output.tell() % 2:
+                    output.write(b"\0")
+                output.write(filter_set)
+            if output.tell() % 2:
+                output.write(b"\0")
             output.write(struct.pack("<H", len(new_entries)))
             for entry in new_entries:
                 output.write(struct.pack("<HHII", *entry))
@@ -510,20 +549,26 @@ def _add_missing_signature(
 
 def repair(
     input_path: Path, output_path: Path, force: bool = False, model: str = "NONE",
-    authcode: bool = False,
+    authcode: bool = False, filter_set: Optional[str] = None,
 ) -> List[Tuple[int, Optional[int], int]]:
-    """Copy an input TIFF/NDPI, adding signatures or converting uncompressed tiles."""
+    """Copy an input TIFF/NDPI, adding metadata or converting uncompressed tiles."""
     model_data = _encode_model(model)
+    filter_set_data = (
+        None if filter_set is None
+        else _encode_ascii_tag_value(filter_set, "FilterSet")
+    )
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Input and output paths must be different")
     with input_path.open("rb") as source:
         signatures = find_signatures(
             source, require_signatures=False, authcode=authcode
         )
+        if signatures and filter_set_data is not None:
+            raise ValueError("--filter_set can only be used when adding NDPI metadata")
         if not signatures:
             added_signature = _add_missing_signature(
                 source, output_path, force=force, model=model_data,
-                authcode=authcode,
+                authcode=authcode, filter_set=filter_set_data,
             )
             return [] if added_signature is None else [added_signature]
         source.seek(0)
@@ -573,11 +618,15 @@ def main() -> None:
         "--authcode", action="store_true",
         help="compute the tag 65428 authcode (default: 0)",
     )
+    parser.add_argument(
+        "--filter_set",
+        help="ASCII FilterSet tag value (tag 65434)",
+    )
     args = parser.parse_args()
     try:
         signatures = repair(
             args.input, args.output, force=args.force, model=args.model,
-            authcode=args.authcode,
+            authcode=args.authcode, filter_set=args.filter_set,
         )
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")

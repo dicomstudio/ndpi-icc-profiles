@@ -59,6 +59,68 @@ class SignatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cycle"):
             find_signatures(io.BytesIO(b"II\x2a\x00\x08\x00\x00\x00\x00\x00\x08\x00\x00\x00"))
 
+    def test_adds_filter_set_as_null_terminated_ascii(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "source.tiff"
+            subprocess.run(
+                [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
+                 "--size", "64,64", "--jpeg"],
+                check=True,
+            )
+            for value in ("abc", "value"):
+                with self.subTest(value=value):
+                    target = Path(temp) / f"{value}.ndpi"
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                         str(target), "--filter_set", value],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    data = target.read_bytes()
+                    directory = struct.unpack_from("<I", data, 4)[0]
+                    count = struct.unpack_from("<H", data, directory)[0]
+                    entry = next(
+                        struct.unpack_from("<HHII", data, directory + 2 + 12 * index)
+                        for index in range(count)
+                        if struct.unpack_from(
+                            "<H", data, directory + 2 + 12 * index
+                        )[0] == 65434
+                    )
+                    encoded = value.encode("ascii") + b"\0"
+                    self.assertEqual(entry[:3], (65434, 2, len(encoded)))
+                    self.assertLess(entry[3], directory)
+                    self.assertEqual(entry[3] % 2, 0)
+                    payload = data[entry[3]:entry[3] + entry[2]]
+                    self.assertEqual(payload, encoded)
+                    if len(encoded) > 4:
+                        with Image.open(target) as image:
+                            self.assertEqual(image.tag_v2[65434], value)
+
+            invalid_target = Path(temp) / "invalid.ndpi"
+            invalid = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                 str(invalid_target), "--filter_set", "filtér"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+            self.assertIn("ASCII", invalid.stderr)
+            self.assertFalse(invalid_target.exists())
+            with self.assertRaisesRegex(ValueError, "NUL"):
+                repair(source, invalid_target, filter_set="bad\0")
+            self.assertFalse(invalid_target.exists())
+
+            signed = Path(temp) / "signed.ndpi"
+            repair(source, signed)
+            signed_option_target = Path(temp) / "signed-filter-set.ndpi"
+            signed_result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(signed),
+                 str(signed_option_target), "--filter_set", "value"],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(signed_result.returncode, 0)
+            self.assertIn("only be used when adding", signed_result.stderr)
+            self.assertFalse(signed_option_target.exists())
+
     def test_signs_generated_tiff_without_changing_jpeg(self):
         with tempfile.TemporaryDirectory() as temp:
             source, target = Path(temp) / "black.tiff", Path(temp) / "black.ndpi"
@@ -137,6 +199,33 @@ class SignatureTests(unittest.TestCase):
             with Image.open(model_target) as image:
                 self.assertEqual(image.tag_v2[272], "Scanner X")
 
+            short_model_target = Path(temp) / "short-model.ndpi"
+            short_model_result = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
+                 str(short_model_target), "--model", "M"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(short_model_result.returncode, 0, short_model_result.stderr)
+            short_model_data = short_model_target.read_bytes()
+            short_model_directory = struct.unpack_from("<I", short_model_data, 4)[0]
+            short_model_count = struct.unpack_from("<H", short_model_data, short_model_directory)[0]
+            short_model_entry = next(
+                struct.unpack_from(
+                    "<HHII", short_model_data, short_model_directory + 2 + 12 * index
+                )
+                for index in range(short_model_count)
+                if struct.unpack_from(
+                    "<H", short_model_data, short_model_directory + 2 + 12 * index
+                )[0] == 272
+            )
+            self.assertEqual(short_model_entry[:3], (272, 2, 2))
+            self.assertLess(short_model_entry[3], short_model_directory)
+            self.assertEqual(short_model_entry[3] % 2, 0)
+            self.assertEqual(
+                short_model_data[short_model_entry[3]:short_model_entry[3] + 2],
+                b"M\0",
+            )
+
             invalid_target = Path(temp) / "non-ascii.ndpi"
             invalid_result = subprocess.run(
                 [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
@@ -196,7 +285,8 @@ class SignatureTests(unittest.TestCase):
                     target.write_bytes(b"existing")
                     result = subprocess.run(
                         [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source),
-                         str(target), "--model", "C13210", "--force"],
+                         str(target), "--model", "C13210", "--force",
+                         "--filter_set", "value"],
                         capture_output=True, text=True,
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -217,6 +307,11 @@ class SignatureTests(unittest.TestCase):
                     self.assertEqual(tags[323], (4, 1, tile_length))
                     self.assertEqual(tags[324][:2], (4, tile_count))
                     self.assertEqual(tags[325][:2], (4, tile_count))
+                    filter_set_tag = tags[65434]
+                    self.assertEqual(filter_set_tag[:2], (2, 6))
+                    self.assertEqual(
+                        data[filter_set_tag[2]:filter_set_tag[2] + 6], b"value\0"
+                    )
                     for strip_tag in (273, 278, 279, 65428, 65426):
                         self.assertNotIn(strip_tag, tags)
 
@@ -358,13 +453,28 @@ class SignatureTests(unittest.TestCase):
             unsigned = Path(temp) / "unsigned.ndpi"
             unsigned.write_bytes(data)
             target = Path(temp) / "repaired.ndpi"
-            repair(unsigned, target, authcode=True)
+            repair(unsigned, target, authcode=True, model="M", filter_set="abc")
             result = target.read_bytes()
             new_directory = struct.unpack_from("<Q", result, 4)[0]
             new_count = struct.unpack_from("<H", result, new_directory)[0]
             extension_start = new_directory + 2 + new_count * 12 + 8
             self.assertEqual(result[extension_start:extension_start + new_count * 4],
                              bytes(new_count * 4))
+            new_entries = {
+                entry[0]: entry
+                for entry in (
+                    struct.unpack_from(
+                        "<HHII", result, new_directory + 2 + index * 12
+                    )
+                    for index in range(new_count)
+                )
+            }
+            for tag, value in ((272, b"M\0"), (65434, b"abc\0")):
+                entry = new_entries[tag]
+                self.assertEqual(entry[1:3], (2, len(value)))
+                self.assertLess(entry[3], new_directory)
+                self.assertEqual(entry[3] % 2, 0)
+                self.assertEqual(result[entry[3]:entry[3] + entry[2]], value)
             with target.open("rb") as stream:
                 signatures = find_signatures(stream, authcode=True)
                 self.assertEqual(signatures[0][1], signatures[0][2])

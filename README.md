@@ -123,6 +123,12 @@ single FLOAT value of 1.0 (SourceLens/magnification).
 It adds Model (tag 272) as an ASCII string, defaulting to `NONE`; use
 `--model VALUE` to specify another ASCII value. It also adds XResolution and
 YResolution as 1/1 RATIONAL values and sets ResolutionUnit to inches.
+Use `--filter_set VALUE` to add FilterSet (tag 65434) as a null-terminated
+ASCII string when adding NDPI metadata. Passing it for an already-signed NDPI
+is rejected; those files are only signature-updated. Following
+[Hamamatsu's NDPi format](https://nanozoomer.hamamatsu.com/eu/en/SDK-API/Our-file-format.html),
+the Model and FilterSet strings are stored outside the IFD even when they are
+short enough to fit inline.
 
 In NDP.view2 2.10.0.18 (executable SHA-256
 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`),
