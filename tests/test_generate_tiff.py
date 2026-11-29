@@ -67,16 +67,26 @@ class TestGenerateTiff(unittest.TestCase):
         self.assertEqual(tags[262], (3, 1, 2))
         self.assertNotIn(347, tags)
         self.assertEqual(tags[277], (3, 1, 3))
-        self.assertEqual(tags[278], (3, 1, height))
+        self.assertEqual(tags[278], (3, 1, 1))
         self.assertEqual(tags[258][:2], (3, 3))
         self.assertEqual(struct.unpack_from("<3H", data, tags[258][2]), (8, 8, 8))
-        self.check_reference_black_white(data, tags)
+        self.assertNotIn(532, tags)
         self.assertEqual(struct.unpack_from("<I", data, 10 + 12 * count)[0], 0)
-        self.assertEqual(tags[273][:2], (4, 1))
-        self.assertEqual(tags[279], (4, 1, width * height * 3))
-        self.assertEqual(data[tags[273][2]:], bytes(width * height * 3))
+        self.assertEqual(tags[273][:2], (4, height))
+        self.assertEqual(tags[279][:2], (4, height))
+        self.assertEqual(tags[279][2], tags[273][2] + 4 * height)
+        strip_offsets = struct.unpack_from(f"<{height}I", data, tags[273][2])
+        strip_sizes = struct.unpack_from(f"<{height}I", data, tags[279][2])
+        data_offset = tags[273][2] + 8 * height
+        strip_size = width * 3
+        for index, (offset, size) in enumerate(zip(strip_offsets, strip_sizes)):
+            self.assertEqual(size, strip_size)
+            self.assertEqual(offset, data_offset + index * (strip_size + strip_size % 2))
+            self.assertEqual(data[offset:offset + size], bytes(size))
+        self.assertEqual(strip_offsets[-1] + strip_sizes[-1], len(data))
         with Image.open(path) as tiff:
-            self.assertEqual(tiff.tag_v2[532], (0, 255, 0, 255, 0, 255))
+            self.assertNotIn(532, tiff.tag_v2)
+            self.assertEqual(tiff.tag_v2[278], 1)
             self.assertEqual(tiff.convert("RGB").getextrema(), ((0, 0),) * 3)
 
     def test_default_and_custom_size(self):
@@ -102,40 +112,14 @@ class TestGenerateTiff(unittest.TestCase):
                     self.assertTrue(result.stderr)
                     self.assertFalse(path.exists())
 
-    def test_tall_uncompressed_images_use_short_rows_per_strip(self):
+    def test_tall_uncompressed_images_use_one_row_per_strip(self):
         with tempfile.TemporaryDirectory() as directory:
-            for height, sizes in ((65535, (196605,)), (65536, (196605, 3)),
-                                  (131071, (196605, 196605, 3))):
+            for height in (65535, 65536, 131071):
                 with self.subTest(height=height):
                     path = Path(directory) / f"{height}.tif"
                     result = self.run_tool(path, "--size", f"1,{height}")
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    data = path.read_bytes()
-                    count = struct.unpack_from("<H", data, 8)[0]
-                    tags = {
-                        tag: (kind, amount, value)
-                        for tag, kind, amount, value in (
-                            struct.unpack_from("<HHII", data, 10 + 12 * index)
-                            for index in range(count)
-                        )
-                    }
-                    self.assertEqual(tags[278], (3, 1, 65535))
-                    self.assertEqual(tags[273][:2], (4, len(sizes)))
-                    self.assertEqual(tags[279][:2], (4, len(sizes)))
-                    if len(sizes) == 1:
-                        offsets = (tags[273][2],)
-                        counts = (tags[279][2],)
-                    else:
-                        offsets = struct.unpack_from(f"<{len(sizes)}I", data, tags[273][2])
-                        counts = struct.unpack_from(f"<{len(sizes)}I", data, tags[279][2])
-                    self.assertEqual(counts, sizes)
-                    for offset, size in zip(offsets, counts):
-                        self.assertEqual(offset % 2, 0)
-                        self.assertEqual(data[offset:offset + size], bytes(size))
-                    self.assertEqual(offsets[-1] + counts[-1], len(data))
-                    with Image.open(path) as image:
-                        self.assertEqual(image.size, (1, height))
-                        self.assertEqual(image.convert("RGB").getextrema(), ((0, 0),) * 3)
+                    self.check_image(path, 1, height)
 
     def test_existing_file_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -156,7 +140,8 @@ class TestGenerateTiff(unittest.TestCase):
                     with Image.open(path) as image:
                         self.assertEqual(image.size, (17, 19))
                         self.assertEqual(image.convert("RGB").getextrema(), ((0, 0),) * 3)
-                        self.assertEqual(image.tag_v2[273][0] + image.tag_v2[279][0],
+                        self.assertEqual(image.tag_v2[278], 19 if args else 1)
+                        self.assertEqual(image.tag_v2[273][-1] + image.tag_v2[279][-1],
                                          path.stat().st_size)
 
     def test_force_does_not_overwrite_on_invalid_size(self):
@@ -241,6 +226,7 @@ class TestGenerateTiff(unittest.TestCase):
                     with Image.open(path) as image:
                         self.assertEqual(image.tag_v2[259], 7)
                         self.assertEqual(image.tag_v2[530], (1, 1))
+                        self.assertIn(532, image.tag_v2)
                         decoded = image.convert("RGB")
                         colors = set()
                         for index in range(mcu_columns * mcu_rows):

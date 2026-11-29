@@ -141,16 +141,16 @@ def main():
     width, height = args.size
 
     jpeg = args.jpeg or args.round_trippable_rgb
-    entry_count = 11 if jpeg else 10
+    entry_count = 11 if jpeg else 9
     bits_offset = 8 + 2 + entry_count * 12 + 4
     reference_offset = bits_offset + 6
-    pixel_offset = reference_offset + 48
+    pixel_offset = reference_offset + (48 if jpeg else 0)
     pixel_bytes = width * height * 3
     if width > 0xFFFFFFFF or height > 0xFFFFFFFF or pixel_offset + pixel_bytes > 0xFFFFFFFF:
         parser.error("image is too large for Classic TIFF")
 
     jpeg_data = None
-    rows_per_strip = min(height, 65535)
+    rows_per_strip = height if jpeg else 1
     strip_count = (height + rows_per_strip - 1) // rows_per_strip
     round_trippable_color_count = None
     if jpeg:
@@ -196,24 +196,11 @@ def main():
             parser.error("image is too large for Classic TIFF")
 
     arrays_offset = pixel_offset
-    if strip_count > 1:
-        pixel_offset += strip_count * 8
-        strip_sizes = [
-            min(rows_per_strip, height - index * rows_per_strip) * width * 3
-            for index in range(strip_count)
-        ]
-        strip_offsets = []
-        end_offset = pixel_offset
-        for index, size in enumerate(strip_sizes):
-            strip_offsets.append(end_offset)
-            end_offset += size
-            if index < strip_count - 1:
-                end_offset += size % 2
-        if end_offset > 0xFFFFFFFF:
-            parser.error("image is too large for Classic TIFF")
-    else:
-        strip_sizes = [pixel_bytes]
-        strip_offsets = [pixel_offset]
+    full_strip_size = rows_per_strip * width * 3
+    strip_padding = full_strip_size % 2 if strip_count > 1 else 0
+    data_offset = pixel_offset + (strip_count * 8 if strip_count > 1 else 0)
+    if data_offset + pixel_bytes + (strip_count - 1) * strip_padding > 0xFFFFFFFF:
+        parser.error("image is too large for Classic TIFF")
 
     entries = [
         (256, 4, 1, width),
@@ -221,40 +208,54 @@ def main():
         (258, 3, 3, bits_offset),
         (259, 3, 1, 7 if jpeg else 1),
         (262, 3, 1, 6 if jpeg else 2),
-        (273, 4, strip_count, arrays_offset if strip_count > 1 else pixel_offset),
+        (273, 4, strip_count, arrays_offset if strip_count > 1 else data_offset),
         (277, 3, 1, 3),
         (278, 3, 1, rows_per_strip),
-        (279, 4, strip_count, arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes),
     ]
+    entries.append((
+        279, 4, strip_count,
+        arrays_offset + 4 * strip_count if strip_count > 1 else pixel_bytes,
+    ))
     if jpeg:
         entries.append((530, 3, 2, 0x00010001))
-    entries.append((532, 5, 6, reference_offset))
-    chroma_black = 128 if jpeg else 0
+        entries.append((532, 5, 6, reference_offset))
+    chroma_black = 128
     with args.output.open("wb" if args.force else "xb") as output:
         output.write(struct.pack("<2sHIH", b"II", 42, 8, entry_count))
         for entry in entries:
             output.write(struct.pack("<HHII", *entry))
-        output.write(
-            struct.pack(
-                "<I3H12I", 0, 8, 8, 8, 0, 1, 255, 1, chroma_black, 1,
-                255, 1, chroma_black, 1, 255, 1,
+        output.write(struct.pack("<I3H", 0, 8, 8, 8))
+        if jpeg:
+            output.write(
+                struct.pack(
+                    "<12I", 0, 1, 255, 1, chroma_black, 1, 255, 1,
+                    chroma_black, 1, 255, 1,
+                )
             )
-        )
         if strip_count > 1:
-            output.write(struct.pack(f"<{strip_count}I", *strip_offsets))
-            output.write(struct.pack(f"<{strip_count}I", *strip_sizes))
+            for start in range(0, strip_count, 4096):
+                amount = min(4096, strip_count - start)
+                offsets = [
+                    data_offset + index * (full_strip_size + strip_padding)
+                    for index in range(start, start + amount)
+                ]
+                output.write(struct.pack(f"<{amount}I", *offsets))
+            for start in range(0, strip_count, 4096):
+                amount = min(4096, strip_count - start)
+                sizes = [
+                    min(rows_per_strip, height - index * rows_per_strip) * width * 3
+                    for index in range(start, start + amount)
+                ]
+                output.write(struct.pack(f"<{amount}I", *sizes))
         if jpeg_data is not None:
             output.write(jpeg_data)
         else:
             block = bytes(1024 * 1024)
-            for index, strip_size in enumerate(strip_sizes):
-                remaining = strip_size
-                while remaining:
-                    size = min(remaining, len(block))
-                    output.write(block[:size])
-                    remaining -= size
-                if index < strip_count - 1 and strip_size % 2:
-                    output.write(b"\0")
+            remaining = pixel_bytes + (strip_count - 1) * strip_padding
+            while remaining:
+                size = min(remaining, len(block))
+                output.write(block[:size])
+                remaining -= size
     if round_trippable_color_count is not None:
         print(f"Round-trippable RGB colors: {round_trippable_color_count}")
 
