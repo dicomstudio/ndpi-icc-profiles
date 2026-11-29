@@ -52,7 +52,7 @@ def _signature(stream: BinaryIO, file_size: int, image_offset: int,
 
 
 def find_signatures(
-    stream: BinaryIO, *, require_signatures: bool = True
+    stream: BinaryIO, *, require_signatures: bool = True, authcode: bool = False
 ) -> List[Tuple[int, int, int]]:
     """Return (tag value offset, old value, computed value) for each signed IFD.
 
@@ -100,7 +100,10 @@ def find_signatures(
         raw = _read_at(stream, index_offset, index_count * 4, size)
         offsets = list(struct.unpack(f"<{index_count}I", raw))
         value_offset, old = tags[65428][3], tags[65428][2]
-        new = _signature(stream, size, tags[273][2], tags[279][2], offsets)
+        new = (
+            _signature(stream, size, tags[273][2], tags[279][2], offsets)
+            if authcode else 0
+        )
         results.append((value_offset, old, new))
     if not results and require_signatures:
         raise ValueError("No TIFF tag 65428 signatures found")
@@ -192,7 +195,8 @@ def _encode_model(model: str) -> bytes:
 
 
 def _add_missing_signature(
-    source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0"
+    source: BinaryIO, output_path: Path, force: bool = False, model: bytes = b"NONE\0",
+    authcode: bool = False,
 ) -> Tuple[int, None, int]:
     source.seek(0, os.SEEK_END)
     size = source.tell()
@@ -248,7 +252,7 @@ def _add_missing_signature(
         raw_offsets = _read_at(source, index_offset, amount * 4, size)
         if list(struct.unpack(f"<{amount}I", raw_offsets)) != offsets:
             raise ValueError("TIFF tag 65426 does not match the JPEG restart markers")
-    value = _signature(source, size, image_offset, image_size, offsets)
+    value = _signature(source, size, image_offset, image_size, offsets) if authcode else 0
 
     index_offset = size + size % 2
     index_data = b"" if 65426 in tags else struct.pack(f"<{len(offsets)}I", *offsets)
@@ -318,17 +322,21 @@ def _add_missing_signature(
 
 
 def repair(
-    input_path: Path, output_path: Path, force: bool = False, model: str = "NONE"
+    input_path: Path, output_path: Path, force: bool = False, model: str = "NONE",
+    authcode: bool = False,
 ) -> List[Tuple[int, Optional[int], int]]:
     """Copy the input to a new file, adding or replacing image signatures."""
     model_data = _encode_model(model)
     if input_path.resolve() == output_path.resolve():
         raise ValueError("Input and output paths must be different")
     with input_path.open("rb") as source:
-        signatures = find_signatures(source, require_signatures=False)
+        signatures = find_signatures(
+            source, require_signatures=False, authcode=authcode
+        )
         if not signatures:
             return [_add_missing_signature(
-                source, output_path, force=force, model=model_data
+                source, output_path, force=force, model=model_data,
+                authcode=authcode,
             )]
         source.seek(0)
         temporary = None
@@ -370,9 +378,16 @@ def main() -> None:
     parser.add_argument(
         "--model", default="NONE", help="ASCII Model tag value (default: NONE)"
     )
+    parser.add_argument(
+        "--authcode", action="store_true",
+        help="compute the tag 65428 authcode (default: 0)",
+    )
     args = parser.parse_args()
     try:
-        signatures = repair(args.input, args.output, force=args.force, model=args.model)
+        signatures = repair(
+            args.input, args.output, force=args.force, model=args.model,
+            authcode=args.authcode,
+        )
     except (OSError, ValueError, struct.error) as error:
         parser.exit(1, f"Error: {error}\n")
     for offset, old, new in signatures:

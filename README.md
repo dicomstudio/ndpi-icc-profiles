@@ -71,10 +71,11 @@ depends on the circumstances.
 
 For the supported NDPI layout, tag 65428 is an image signature derived from
 JPEG bytes selected using the restart offsets in tag 65426. It is not a
-checksum of the complete image. To recalculate it without changing the input:
+checksum of the complete image. By default, `tiff2ndpi` writes tag 65428 as
+zero; pass `--authcode` to calculate the image signature:
 
 ```powershell
-poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi
+poetry run tiff2ndpi .\copy.ndpi .\copy-repaired.ndpi --authcode
 ```
 
 The output must not already exist unless `--force` is provided. For files with existing signatures, the

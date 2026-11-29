@@ -40,16 +40,17 @@ class SignatureTests(unittest.TestCase):
             source, target = Path(temp) / "source.ndpi", Path(temp) / "fixed.ndpi"
             source.write_bytes(contents)
             changes = repair(source, target)
-            self.assertEqual(changes, [(54, 0, 0xE08E3ECB)])
+            self.assertEqual(changes, [(54, 0, 0)])
             expected = bytearray(contents)
-            struct.pack_into("<I", expected, 54, 0xE08E3ECB)
+            struct.pack_into("<I", expected, 54, 0)
             self.assertEqual(target.read_bytes(), expected)
             self.assertEqual(source.read_bytes(), contents)
             with self.assertRaises(FileExistsError):
                 repair(source, target)
             target.write_bytes(b"existing")
-            changes = repair(source, target, force=True)
+            changes = repair(source, target, force=True, authcode=True)
             self.assertEqual(changes, [(54, 0, 0xE08E3ECB)])
+            struct.pack_into("<I", expected, 54, 0xE08E3ECB)
             self.assertEqual(target.read_bytes(), expected)
 
     def test_rejects_bad_interval_and_directory_cycle(self):
@@ -72,10 +73,12 @@ class SignatureTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("added", result.stdout)
+            with Image.open(target) as image:
+                self.assertEqual(image.tag_v2[65428], 0)
             target.write_bytes(b"existing")
             forced = subprocess.run(
                 [sys.executable, str(ROOT / "tiff2ndpi.py"), str(source), str(target),
-                 "--force"],
+                 "--force", "--authcode"],
                 capture_output=True, text=True,
             )
             self.assertEqual(forced.returncode, 0, forced.stderr)
@@ -84,7 +87,7 @@ class SignatureTests(unittest.TestCase):
             output = target.read_bytes()
             self.assertEqual(output[8:len(original)], original[8:])
             with target.open("rb") as stream:
-                signatures = find_signatures(stream)
+                signatures = find_signatures(stream, authcode=True)
                 self.assertEqual(signatures[0][1], signatures[0][2])
             with Image.open(source) as before, Image.open(target) as after:
                 self.assertEqual(after.size, before.size)
@@ -100,6 +103,16 @@ class SignatureTests(unittest.TestCase):
                 self.assertEqual(after.tag_v2[279], before.tag_v2[279])
                 start, length = before.tag_v2[273][0], before.tag_v2[279][0]
                 self.assertEqual(output[start:start + length], original[start:start + length])
+
+            zeroed_target = Path(temp) / "zeroed.ndpi"
+            zeroed = subprocess.run(
+                [sys.executable, str(ROOT / "tiff2ndpi.py"), str(target),
+                 str(zeroed_target)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(zeroed.returncode, 0, zeroed.stderr)
+            with Image.open(zeroed_target) as image:
+                self.assertEqual(image.tag_v2[65428], 0)
 
             model_target = Path(temp) / "model.ndpi"
             model_result = subprocess.run(
@@ -135,7 +148,7 @@ class SignatureTests(unittest.TestCase):
             self.assertFalse(invalid_target.exists())
 
             with self.assertRaises(FileExistsError):
-                repair(source, target)
+                repair(source, target, authcode=True)
 
     def test_rejects_invalid_restart_markers(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -187,7 +200,7 @@ class SignatureTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
                  "--size", "64,64", "--jpeg"], check=True,
             )
-            repair(source, signed)
+            repair(source, signed, authcode=True)
             data = bytearray(signed.read_bytes())
             directory = struct.unpack_from("<I", data, 4)[0]
             count = struct.unpack_from("<H", data, directory)[0]
@@ -200,9 +213,10 @@ class SignatureTests(unittest.TestCase):
             unsigned = Path(temp) / "unsigned.tiff"
             unsigned.write_bytes(data)
             repaired = Path(temp) / "repaired.ndpi"
-            repair(unsigned, repaired)
+            repair(unsigned, repaired, authcode=True)
             with repaired.open("rb") as stream:
-                self.assertEqual(find_signatures(stream)[0][1], find_signatures(stream)[0][2])
+                signatures = find_signatures(stream, authcode=True)
+                self.assertEqual(signatures[0][1], signatures[0][2])
             data[positions[65426][1]] ^= 1
             unsigned.write_bytes(data)
             bad_output = Path(temp) / "bad.ndpi"
@@ -217,7 +231,7 @@ class SignatureTests(unittest.TestCase):
                 [sys.executable, str(ROOT / "generate_tiff.py"), str(source),
                  "--size", "64,64", "--jpeg"], check=True,
             )
-            repair(source, signed)
+            repair(source, signed, authcode=True)
             data = bytearray(signed.read_bytes())
             directory = struct.unpack_from("<I", data, 4)[0]
             count = struct.unpack_from("<H", data, directory)[0]
@@ -233,7 +247,7 @@ class SignatureTests(unittest.TestCase):
             unsigned = Path(temp) / "unsigned.ndpi"
             unsigned.write_bytes(data)
             target = Path(temp) / "repaired.ndpi"
-            repair(unsigned, target)
+            repair(unsigned, target, authcode=True)
             result = target.read_bytes()
             new_directory = struct.unpack_from("<Q", result, 4)[0]
             new_count = struct.unpack_from("<H", result, new_directory)[0]
@@ -241,7 +255,7 @@ class SignatureTests(unittest.TestCase):
             self.assertEqual(result[extension_start:extension_start + new_count * 4],
                              bytes(new_count * 4))
             with target.open("rb") as stream:
-                signatures = find_signatures(stream)
+                signatures = find_signatures(stream, authcode=True)
                 self.assertEqual(signatures[0][1], signatures[0][2])
 
 
