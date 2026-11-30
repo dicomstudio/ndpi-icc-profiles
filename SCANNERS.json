@@ -1,0 +1,50 @@
+{
+  "NanoZoomer HT": [
+    "NanoZoomer",
+    "C9600-12"
+  ],
+  "NanoZoomer RS": [
+    "C10730-12"
+  ],
+  "NanoZoomer XR": [
+    "C12000-02"
+  ],
+  "NanoZoomer SQ": [
+    "C12740",
+    "C13140"
+  ],
+  "NanoZoomer S60": [
+    "C13210",
+    "C13210-01"
+  ],
+  "NanoZoomer S360": [
+    "C13220",
+    "C13220-01",
+    "C13220-31"
+  ],
+  "NanoZoomer S360MD": [
+    "C13220-01MD",
+    "C13220-11MDJ",
+    "C13220-21MDEU",
+    "C13220-61MDK",
+    "C13220-71MD"
+  ],
+  "NanoZoomer S210": [
+    "C13239",
+    "C13239-01"
+  ],
+  "NanoZoomer S20MD": [
+    "C16300-11MDJ",
+    "C16300-21MDEU",
+    "C16300-31MDCA",
+    "C16300-61MDK",
+    "C16300-71MD"
+  ],
+  "NanoZoomer S60V2MD": [
+    "C16600-21MDEU"
+  ],
+  "NanoZoomer S540MD": [
+    "C17400-00MD",
+    "C17400-21MDEU"
+  ]
+}

@@ -322,3 +322,42 @@ also mean the viewer transform or candidate set differs from the assumptions.
 Inspect the per-profile comparison files, particularly detected bounds, scale,
 sample counts and full-image RMSE. The sampled threshold alone does not measure
 the whole image.
+
+## Measure scanner model names
+
+`generate_scanner_matrix.py` tests the product numbers in opentile's NDPI
+scanner matrix and the five device models used above. Edit `MODELS` in the
+script to test a different set; each case has one Model tag and a black JPEG
+image. The candidate list is not a claim that every value is recognized.
+
+Run the stages separately:
+
+```powershell
+poetry run python .\generate_scanner_matrix.py generate
+poetry run python .\generate_scanner_matrix.py inspect
+poetry run python .\generate_scanner_matrix.py summarize
+```
+
+Generation writes a manifest, a shared black source TIFF, and one NDPI per case
+under `scanners`. Rerunning it resumes the same model list and size; it rejects
+a different manifest. Use `--data-dir` on each stage to choose another folder
+and `generate --size X,Y` to change the dimensions.
+
+Inspection requires NDP.view2 on Windows and an `ndpview-driver` with
+`--allow-partial-info` on PATH. It runs `--info --controls --allow-partial-info`
+and saves the complete output in each case's `info-controls.json`; completed
+inspections are validated and skipped on rerun. Controls inspection clicks
+Reset. Use `inspect --driver path\to\ndpview_driver.py --driver-python
+path\to\python.exe` for a checkout, or `inspect --timeout SECONDS` to change
+the default 180-second timeout. Check `commands.txt` after a failure; a timed
+out driver may leave the viewer open.
+
+Summary requires all inspections and writes `SCANNERS.json` as product-name
+keys with lists of Model tag values, matching opentile's matrix shape. It
+includes only viewer results of the form `Product name (Model)` and reports
+unchanged Model values as unrecognized, omitting them from the JSON. Missing
+or mismatched scanner names are errors, except that spaces and OCR confusion
+between `1`, `I`, and `l` or `0` and `O` in the parenthesized Model are accepted with a
+warning. The original viewer output is preserved. Review the
+saved results and warnings for OCR errors before using the output. Use `summarize --output
+PATH` for another destination and `--force` to replace an existing file.
