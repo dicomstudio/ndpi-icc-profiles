@@ -325,10 +325,11 @@ the whole image.
 
 ## Measure scanner model names
 
-`generate_scanner_matrix.py` tests the product numbers in opentile's NDPI
-scanner matrix and the five device models used above. Edit `MODELS` in the
-script to test a different set; each case has one Model tag and a black JPEG
-image. The candidate list is not a claim that every value is recognized.
+`generate_scanner_matrix.py` tests product numbers in opentile's NDPI scanner
+matrix, scanner model IDs listed in NDP.view2, and the five device models used
+above. Edit `MODELS` in the script to test a different set; each case has one
+Model tag and a black JPEG image. The candidate list is not a claim that every
+value is recognized.
 
 Run the stages separately:
 
@@ -350,7 +351,11 @@ skipped on rerun. This avoids OCR for the scanner model. Use
 `inspect --driver path\to\ndpview_driver.py --driver-python path\to\python.exe`
 for a checkout, or `inspect --timeout SECONDS` to change the default
 180-second timeout. Check `commands.txt` after a failure; a timed out driver
-may leave the viewer open.
+may leave the viewer open. Keep the data path short: a long slide filename can
+wrap in NDP.view2's Image Info panel and shift the clipboard click target,
+causing it to copy another field (for example, `No`) instead of the scanner
+model. If this happens, rerun the stages with a short path, such as
+`--data-dir C:\scanner-matrix`.
 
 Summary requires all scanner model results and writes `SCANNERS.json` as
 product-name keys with lists of Model tag values, matching opentile's matrix

@@ -11,16 +11,17 @@ import sys
 from generate_data_matrix import ROOT, check_tiff, run_command
 
 
-# Known product numbers from opentile's NDPI matrix and this repository.
+# Known product numbers from opentile's NDPI matrix, NDP.view2, and this
+# repository.
 MODELS = (
-    "NanoZoomer", "C9600-12", "C10730-12", "C12000-02",
+    "NanoZoomer", "C9600-12", "C10730-12", "C10920", "C12000-02",
     "C12740", "C13140", "C13210", "C13210-01",
     "C13220", "C13220-01", "C13220-31",
     "C13220-01MD", "C13220-11MDJ", "C13220-21MDEU",
     "C13220-61MDK", "C13220-71MD", "C13239", "C13239-01",
     "C16300-11MDJ", "C16300-21MDEU", "C16300-31MDCA",
     "C16300-61MDK", "C16300-71MD", "C16600-21MDEU",
-    "C17400-00MD", "C17400-21MDEU",
+    "C17400-00MD", "C17400-21MDEU", "C17400-51MDEU",
 )
 
 

@@ -4,7 +4,8 @@
     "C9600-12"
   ],
   "NanoZoomer RS": [
-    "C10730-12"
+    "C10730-12",
+    "C10920"
   ],
   "NanoZoomer XR": [
     "C12000-02"
@@ -46,5 +47,8 @@
   "NanoZoomer S540MD": [
     "C17400-00MD",
     "C17400-21MDEU"
+  ],
+  "Agilent S540MD": [
+    "C17400-51MDEU"
   ]
 }
