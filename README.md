@@ -160,21 +160,6 @@ For an uncompressed tiled image with the same solid 8x8 RGB blocks as
 JPEG probe to select colors, but writes uncompressed tiles. It is intended for
 controlled comparisons with JPEG and JPEG XR.
 
-### Set a TIFF tag
-
-The local `tiff-set-tag.py` script sets existing scalar integer tags in
-every directory of a TIFF or NDPI file. For example:
-
-```powershell
-python .\tiff-set-tag.py .\slide.ndpi 65428 0
-```
-
-The file is modified in place; make a backup first. Values may be decimal or
-prefixed with `0x` for hexadecimal. Directories without the tag are reported
-and left unchanged; the tool does not add tags. It validates the directory
-chain and matching tag types before writing. Tag 65428 is an unsigned
-32-bit integer in the inspected NDPI samples.
-
 ### Add or repair an NDPI image signature
 
 The NDP.view2 investigation was undertaken to support interoperability with
