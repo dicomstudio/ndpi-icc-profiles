@@ -18,13 +18,13 @@ are overwritten.
 Extract the built-in profiles directly from a viewer executable instead:
 
 ```powershell
-poetry run extract-icc-profiles2 "C:\Program Files\Hamamatsu\NDP.view\NDPView2.exe" .\profiles
+poetry run extract-icc-profiles "C:\Program Files\Hamamatsu\NDP.view\NDPView2.exe" .\profiles
 ```
 
 Alternatively, pass a ZIP containing `NDPView2.exe`, or the NDP.view setup ZIP:
 
 ```powershell
-poetry run extract-icc-profiles2 ".\NDP.view 2.10.0 RUO Setup.zip" .\profiles --allow-setup-execution
+poetry run extract-icc-profiles ".\NDP.view 2.10.0 RUO Setup.zip" .\profiles --allow-setup-execution
 ```
 
 For a setup ZIP, the flag explicitly allows the ZIP's executable to run with
@@ -43,6 +43,8 @@ That version contains eight such profiles; profiles generated only at runtime
 are not extracted.
 The output directory is created if needed, and existing profile files with
 the same names are overwritten. No profiles found results in a nonzero exit.
+Input dispatch is case-insensitive by filename extension: `.exe` and `.zip`
+use executable extraction; other extensions are treated as minidumps.
 
 #### Executable profile investigation
 
@@ -78,7 +80,7 @@ labels for this investigation, not recovered vendor symbol names.
 
 The executable contains neither the complete local C13220 ICC byte sequence
 nor a contiguous `acsp` signature: the ICC bytes are instruction immediates
-rather than a standalone resource. `extract-icc-profiles2` reconstructs
+rather than a standalone resource. `extract-icc-profiles` reconstructs
 consecutive stack-byte stores in executable PE sections, validates the ICC
 structure and profile, and uses nearby RIP-relative identifier references for
 device filenames. Generic profiles are named from their ICC descriptions.

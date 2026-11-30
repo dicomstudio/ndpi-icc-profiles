@@ -9,8 +9,7 @@ from unittest.mock import patch
 
 from PIL import ImageCms
 
-from extract_icc_profiles import profile_filename
-from extract_icc_profiles2 import executable_from_input
+from extract_icc_profiles import executable_from_input, profile_filename
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -58,11 +57,11 @@ class ExecutableExtractionTests(unittest.TestCase):
         self.assertNotIn(b"acsp", executable)
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            source = root / "viewer.exe"
+            source = root / "viewer.EXE"
             source.write_bytes(executable)
             target = root / "nested" / "profiles"
             result = subprocess.run(
-                [sys.executable, str(ROOT / "extract_icc_profiles2.py"), str(source), str(target)],
+                [sys.executable, str(ROOT / "extract_icc_profiles.py"), str(source), str(target)],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -87,7 +86,7 @@ class ExecutableExtractionTests(unittest.TestCase):
                 with self.subTest(error=error):
                     source.write_bytes(contents)
                     result = subprocess.run(
-                        [sys.executable, str(ROOT / "extract_icc_profiles2.py"),
+                        [sys.executable, str(ROOT / "extract_icc_profiles.py"),
                          str(source), str(target)],
                         capture_output=True, text=True,
                     )
@@ -97,7 +96,7 @@ class ExecutableExtractionTests(unittest.TestCase):
 
     def test_output_directory_is_required(self):
         result = subprocess.run(
-            [sys.executable, str(ROOT / "extract_icc_profiles2.py"), "viewer.exe"],
+            [sys.executable, str(ROOT / "extract_icc_profiles.py"), "viewer.exe"],
             capture_output=True, text=True,
         )
         self.assertEqual(result.returncode, 2)
@@ -108,12 +107,12 @@ class ExecutableExtractionTests(unittest.TestCase):
         executable = make_executable([(profile, "C13220_MI_00")])
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            source = root / "viewer.zip"
+            source = root / "viewer.ZIP"
             with zipfile.ZipFile(source, "w") as archive:
                 archive.writestr("../NDPView2.exe", executable)
             target = root / "profiles"
             result = subprocess.run(
-                [sys.executable, str(ROOT / "extract_icc_profiles2.py"), str(source), str(target)],
+                [sys.executable, str(ROOT / "extract_icc_profiles.py"), str(source), str(target)],
                 capture_output=True, text=True,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -127,7 +126,7 @@ class ExecutableExtractionTests(unittest.TestCase):
             source = Path(temp) / "setup.zip"
             with zipfile.ZipFile(source, "w") as archive:
                 archive.writestr("NDP.view Setup.exe", b"setup")
-            with patch("extract_icc_profiles2.subprocess.run") as run:
+            with patch("extract_icc_profiles.subprocess.run") as run:
                 with self.assertRaisesRegex(ValueError, "--allow-setup-execution"):
                     with executable_from_input(source, False):
                         pass
@@ -147,13 +146,13 @@ class ExecutableExtractionTests(unittest.TestCase):
                     return subprocess.CompletedProcess(command, 0, "", "")
 
                 run.side_effect = extract_setup
-                with patch("extract_icc_profiles2.sys.platform", "win32"):
+                with patch("extract_icc_profiles.sys.platform", "win32"):
                     with executable_from_input(source, True) as viewer:
                         self.assertEqual(viewer.read_bytes(), executable)
                 self.assertFalse(viewer.exists())
                 run.side_effect = None
                 run.return_value = subprocess.CompletedProcess([], 3, "", "setup error")
-                with patch("extract_icc_profiles2.sys.platform", "win32"):
+                with patch("extract_icc_profiles.sys.platform", "win32"):
                     with self.assertRaisesRegex(ValueError, "exit code 3: setup error"):
                         with executable_from_input(source, True):
                             pass

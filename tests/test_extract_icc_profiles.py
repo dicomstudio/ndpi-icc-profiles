@@ -83,7 +83,7 @@ class ExtractionTests(unittest.TestCase):
         profile[36:40] = b"acsp"
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            dump = root / "input.dmp"
+            dump = root / "input.BIN"
             dump.write_bytes(profile + profile)
             target = root / "nested" / "profiles"
             original_cwd = Path.cwd()
