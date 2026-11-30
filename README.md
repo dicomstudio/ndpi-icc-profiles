@@ -15,6 +15,67 @@ command exits with a nonzero status if no profiles are extracted.
 The output directory is created if needed; existing files with the same names
 are overwritten.
 
+Extract the built-in profiles directly from a viewer executable instead:
+
+```powershell
+poetry run extract-icc-profiles2 "C:\Program Files\Hamamatsu\NDP.view\NDPView2.exe" .\profiles
+```
+
+This reconstructs ICC profiles from the x64 stack-byte initialization code
+observed in NDP.view2 2.10.0.18; other versions or builds may use a different
+layout and are not guaranteed to work. It does not execute the program.
+That version contains eight such profiles; profiles generated only at runtime
+are not extracted.
+The output directory is created if needed, and existing profile files with
+the same names are overwritten. No profiles found results in a nonzero exit.
+
+#### Executable profile investigation
+
+This analysis was undertaken to support interoperability with independently
+developed software, in the context of Article L122-6-1 of the French
+Intellectual Property Code. The article sets conditions and limits on software
+analysis and the use of information obtained; its applicability depends on the
+circumstances. It does not by itself establish permission to redistribute the
+extracted profiles.
+
+The observations below concern the x64 NDP.view2 2.10.0.18 executable with
+SHA-256 `c39cdbfbd353ec4db1e14d9b756a93dcc3db90aab5008665494430ee52578807`.
+Addresses are preferred virtual addresses, not file offsets, and may differ in
+other builds or after relocation. The function labels below are descriptive
+labels for this investigation, not recovered vendor symbol names.
+
+* **Profile initializer** (`0x140bf5750`): the PE unwind table describes a
+  function ending at `0x140d5ddf7` (exclusive). It initializes eight ICC byte
+  arrays on the stack using consecutive x64 instructions of the form
+  `mov byte ptr [rsp + displacement], immediate`. For example, the C13220 array begins at
+  `0x140bf9e82` and ends before `0x140c41082`.
+* **Byte-range helper** (`0x141387030`): after an array is initialized, this
+  helper stores the supplied start and end pointers as a pair.
+* **Byte-range copy helper** (`0x141387220`): the initializer subsequently
+  calls this helper with that range; its code allocates storage and copies the
+  bytes.
+* **Profile-object helper** (`0x1413872b0`) and **entry helper**
+  (`0x141387360`): these are called after the byte-range copy. The initializer
+  passes a RIP-relative identifier string to them; for C13220, references at
+  `0x140c410ff` and `0x140c41133` resolve to `C13220_MI_00` at
+  `0x141b95670`. These labels describe the observed calls, not confirmed
+  source-level types or APIs.
+
+The executable contains neither the complete local C13220 ICC byte sequence
+nor a contiguous `acsp` signature: the ICC bytes are instruction immediates
+rather than a standalone resource. `extract-icc-profiles2` reconstructs
+consecutive stack-byte stores in executable PE sections, validates the ICC
+structure and profile, and uses nearby RIP-relative identifier references for
+device filenames. Generic profiles are named from their ICC descriptions.
+This is a pattern-based static analysis, not a general x64 emulator; changed
+compiler output or another storage layout may not be recognized.
+
+For the inspected executable, all eight reconstructed files matched the local
+dump-extracted copies byte-for-byte: three generic sRGB profiles and five
+device-named files. `C12740_MI_00` and `C13140_MI_00` contain identical ICC
+bytes despite their distinct identifiers. The dump also contained an opRGB
+profile; its origin was not established by this executable analysis.
+
 ## Build a data-only wheel
 
 Use `non_free.py` to package one or more local ICC files without adding Python
