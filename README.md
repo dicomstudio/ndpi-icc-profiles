@@ -249,7 +249,7 @@ the original low byte cannot be recovered from this comparison.
 ## Compare an export with its source
 
 ```powershell
-poetry run python .\compare_tiff_with_spatial_diff.py .\C13210_MI_00.icc .\colors_small.tiff .\colors_small_on.tiff
+poetry run python .\compare_tiff.py .\C13210_MI_00.icc .\colors_small.tiff .\colors_small_on.tiff
 ```
 
 The script converts the reference from the supplied ICC profile to sRGB using

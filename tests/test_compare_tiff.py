@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PIL import Image, ImageCms
 
-import compare_tiff_with_spatial_diff as comparison
+import compare_tiff as comparison
 
 
 class TestSpatialComparison(unittest.TestCase):
