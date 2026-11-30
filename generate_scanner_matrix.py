@@ -52,13 +52,11 @@ def case_directory(data_dir, index):
     return data_dir / f"case-{index:03d}"
 
 
-def read_inspection(path, model):
+def read_scanner_model(path, model):
     result = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(result, dict) or not isinstance(result.get("info"), dict):
-        raise ValueError(f"invalid info/controls JSON: {path}")
-    if not isinstance(result.get("controls"), dict):
-        raise ValueError(f"missing controls in {path}")
-    reported = result["info"].get("Scanner model")
+    if not isinstance(result, dict):
+        raise ValueError(f"invalid scanner model JSON: {path}")
+    reported = result.get("Scanner model")
     if not isinstance(reported, str) or not reported.strip():
         raise ValueError(f"missing Scanner model in {path}")
     reported = reported.strip()
@@ -68,14 +66,6 @@ def read_inspection(path, model):
     if match and match.group(1).strip():
         name, reported_model = match.groups()
         if reported_model == model:
-            return name.strip()
-        # OCR can confuse 1/I/l and 0/O and insert spaces within a model number.
-        normalize = lambda value: re.sub(r"\s+", "", value).upper().translate(
-            str.maketrans({"I": "1", "L": "1", "O": "0"})
-        )
-        if normalize(reported_model) == normalize(model):
-            print(f"Warning: OCR Model mismatch in {path}: {reported_model!r}, expected {model!r}; review",
-                  file=sys.stderr)
             return name.strip()
     raise ValueError(f"unexpected Scanner model in {path}: {reported!r}; expected {model!r}")
 
@@ -153,19 +143,19 @@ def inspect(data_dir, driver, timeout, driver_python=None):
             raise ValueError(f"missing or invalid {slide}; complete generation first")
     for index, model in enumerate(manifest["models"], 1):
         case_dir = case_directory(data_dir, index)
-        result = case_dir / "info-controls.json"
+        result = case_dir / "scanner-model.json"
         if result.exists():
-            read_inspection(result, model)
-            print(f"Skipping completed inspection {index}/{len(manifest['models'])}: {model}", flush=True)
+            read_scanner_model(result, model)
+            print(f"Skipping completed scanner model {index}/{len(manifest['models'])}: {model}", flush=True)
             continue
-        print(f"Inspecting {index}/{len(manifest['models'])}: {model}", flush=True)
+        print(f"Reading scanner model {index}/{len(manifest['models'])}: {model}", flush=True)
         stdout = run_command(
-            command + ["--info", "--controls", "--allow-partial-info", str(case_dir / "slide.ndpi")],
+            command + ["--scanner-model-from-clipboard", str(case_dir / "slide.ndpi")],
             case_dir / "commands.txt", timeout=timeout, capture=True,
         )
-        pending = case_dir / "info-controls.pending.json"
+        pending = case_dir / "scanner-model.pending.json"
         pending.write_text(stdout, encoding="utf-8")
-        read_inspection(pending, model)
+        read_scanner_model(pending, model)
         pending.rename(result)
 
 
@@ -176,10 +166,10 @@ def summarize(data_dir, output_path, force):
     groups = {}
     unknown = []
     for index, model in enumerate(manifest["models"], 1):
-        result = case_directory(data_dir, index) / "info-controls.json"
+        result = case_directory(data_dir, index) / "scanner-model.json"
         if not result.is_file():
             raise ValueError(f"missing {result}; complete all inspections first")
-        name = read_inspection(result, model)
+        name = read_scanner_model(result, model)
         if name is None:
             unknown.append(model)
         else:

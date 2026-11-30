@@ -49,11 +49,14 @@ class TestScannerMatrix(unittest.TestCase):
             self.assertFalse(output.exists())
 
             calls = []
+            legacy_result = data / "case-001" / "info-controls.json"
+            legacy_result.write_text(json.dumps({
+                "info": {"Scanner model": "old OCR result"},
+                "controls": {},
+            }), encoding="utf-8")
 
             def fake_driver(command, log, timeout=None, capture=False):
-                self.assertIn("--info", command)
-                self.assertIn("--controls", command)
-                self.assertIn("--allow-partial-info", command)
+                self.assertIn("--scanner-model-from-clipboard", command)
                 self.assertTrue(capture)
                 case = Path(command[-1]).parent.name
                 calls.append(case)
@@ -64,7 +67,7 @@ class TestScannerMatrix(unittest.TestCase):
                     "case-002": "NanoZoomer S60 (C13140)",
                     "case-003": "UNKNOWN",
                 }[case]
-                return json.dumps({"info": {"Scanner model": reported}, "controls": {}})
+                return json.dumps({"Scanner model": reported})
 
             with patch.object(matrix, "run_command", fake_driver):
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
@@ -78,44 +81,37 @@ class TestScannerMatrix(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 matrix.summarize(data, output, False)
 
-            result = data / "case-001" / "info-controls.json"
+            result = data / "case-001" / "scanner-model.json"
             result.write_text(json.dumps({
-                "info": {"Scanner model": "NanoZoomer S60 (wrong)"},
-                "controls": {},
+                "Scanner model": "NanoZoomer S60 (wrong)",
             }), encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "unexpected Scanner model"):
                 matrix.summarize(data, output, True)
             self.assertIn("NanoZoomer S60", output.read_text(encoding="utf-8"))
 
-    def test_inspection_requires_scanner_model_and_controls(self):
+    def test_scanner_model_result_requires_a_model(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "info.json"
             for result in (
-                {"info": {}, "controls": {}},
-                {"info": {"Scanner model": "C13210"}},
-                {"info": {"Scanner model": ""}, "controls": {}},
+                {},
+                {"Scanner model": ""},
             ):
                 path.write_text(json.dumps(result), encoding="utf-8")
                 with self.subTest(result=result), self.assertRaises(ValueError):
-                    matrix.read_inspection(path, "C13210")
+                    matrix.read_scanner_model(path, "C13210")
 
-    def test_recognizes_reported_model_with_common_ocr_confusion(self):
+    def test_rejects_mismatched_copied_model(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "info.json"
-            path.write_text(json.dumps({
-                "info": {"Scanner model": "NanoZoomer S360MD (C13220-1 IMDJ)"},
-                "controls": {},
-            }), encoding="utf-8")
-            with contextlib.redirect_stderr(StringIO()) as warnings:
-                self.assertEqual(matrix.read_inspection(path, "C13220-11MDJ"), "NanoZoomer S360MD")
-            self.assertIn("OCR Model mismatch", warnings.getvalue())
-            path.write_text(json.dumps({
-                "info": {"Scanner model": "NanoZoomer S540MD (C17400-OOMD)"},
-                "controls": {},
-            }), encoding="utf-8")
-            with contextlib.redirect_stderr(StringIO()) as warnings:
-                self.assertEqual(matrix.read_inspection(path, "C17400-00MD"), "NanoZoomer S540MD")
-            self.assertIn("OCR Model mismatch", warnings.getvalue())
+            for reported in (
+                "NanoZoomer S360MD (C13220-1 IMDJ)",
+                "NanoZoomer S540MD (C17400-OOMD)",
+            ):
+                path.write_text(json.dumps({"Scanner model": reported}), encoding="utf-8")
+                with self.subTest(reported=reported), self.assertRaisesRegex(
+                    ValueError, "unexpected Scanner model"
+                ):
+                    matrix.read_scanner_model(path, "C13220-11MDJ")
 
 
 if __name__ == "__main__":

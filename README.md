@@ -344,20 +344,17 @@ a different manifest. Use `--data-dir` on each stage to choose another folder
 and `generate --size X,Y` to change the dimensions.
 
 Inspection requires NDP.view2 on Windows and an `ndpview-driver` with
-`--allow-partial-info` on PATH. It runs `--info --controls --allow-partial-info`
-and saves the complete output in each case's `info-controls.json`; completed
-inspections are validated and skipped on rerun. Controls inspection clicks
-Reset. Use `inspect --driver path\to\ndpview_driver.py --driver-python
-path\to\python.exe` for a checkout, or `inspect --timeout SECONDS` to change
-the default 180-second timeout. Check `commands.txt` after a failure; a timed
-out driver may leave the viewer open.
+`--scanner-model-from-clipboard` on PATH. It saves the copied scanner model as
+JSON in each case's `scanner-model.json`; completed results are validated and
+skipped on rerun. This avoids OCR for the scanner model. Use
+`inspect --driver path\to\ndpview_driver.py --driver-python path\to\python.exe`
+for a checkout, or `inspect --timeout SECONDS` to change the default
+180-second timeout. Check `commands.txt` after a failure; a timed out driver
+may leave the viewer open.
 
-Summary requires all inspections and writes `SCANNERS.json` as product-name
-keys with lists of Model tag values, matching opentile's matrix shape. It
-includes only viewer results of the form `Product name (Model)` and reports
+Summary requires all scanner model results and writes `SCANNERS.json` as
+product-name keys with lists of Model tag values, matching opentile's matrix
+shape. It includes only results of the form `Product name (Model)` and reports
 unchanged Model values as unrecognized, omitting them from the JSON. Missing
-or mismatched scanner names are errors, except that spaces and OCR confusion
-between `1`, `I`, and `l` or `0` and `O` in the parenthesized Model are accepted with a
-warning. The original viewer output is preserved. Review the
-saved results and warnings for OCR errors before using the output. Use `summarize --output
-PATH` for another destination and `--force` to replace an existing file.
+or mismatched scanner models are errors. Use `summarize --output PATH` for
+another destination and `--force` to replace an existing file.
