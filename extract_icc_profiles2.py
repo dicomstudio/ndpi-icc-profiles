@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Extract ICC profiles initialized in an NDP.view2 x64 executable."""
+"""Extract ICC profiles from an NDP.view2 executable or setup ZIP."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import mmap
+import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
-from pathlib import Path
+import tempfile
+import zipfile
+from pathlib import Path, PurePosixPath
 
 import iccdev
 
@@ -16,6 +22,81 @@ from extract_icc_profiles import MAX_PROFILE_SIZE, profile_description, profile_
 
 STORE = b"\xc6\x84\x24"
 PROFILE_ID = re.compile(rb"C\d{5}_MI_00\0")
+MAX_ZIP_MEMBER_SIZE = 1024 * 1024 * 1024
+
+
+def is_x64_pe(path):
+    with path.open("rb") as source:
+        header = source.read(64)
+        if len(header) != 64 or header[:2] != b"MZ":
+            raise ValueError(f"Invalid extracted viewer executable: {path.name}")
+        source.seek(struct.unpack_from("<I", header, 60)[0])
+        pe_header = source.read(6)
+        if len(pe_header) != 6 or pe_header[:4] != b"PE\0\0":
+            raise ValueError(f"Invalid extracted viewer executable: {path.name}")
+        return struct.unpack_from("<H", pe_header, 4)[0] == 0x8664
+
+
+@contextmanager
+def executable_from_input(input_path, allow_setup_execution):
+    if input_path.suffix.lower() != ".zip":
+        yield input_path
+        return
+
+    with zipfile.ZipFile(input_path) as archive:
+        entries = [entry for entry in archive.infolist() if not entry.is_dir()]
+
+        def basename(entry):
+            return PurePosixPath(entry.filename.replace("\\", "/")).name.lower()
+
+        viewers = [entry for entry in entries if basename(entry) == "ndpview2.exe"]
+        if len(viewers) > 1:
+            raise ValueError("ZIP contains multiple NDPView2.exe files")
+        setups = [entry for entry in entries if basename(entry).endswith("setup.exe")]
+        if not viewers and len(setups) != 1:
+            raise ValueError("ZIP must contain one NDPView2.exe or one setup executable")
+        entry = viewers[0] if viewers else setups[0]
+        if not viewers and not allow_setup_execution:
+            raise ValueError("ZIP setup requires --allow-setup-execution")
+        if not viewers and sys.platform != "win32":
+            raise ValueError("Extracting a setup executable requires Windows")
+        if entry.file_size > MAX_ZIP_MEMBER_SIZE:
+            raise ValueError("ZIP executable exceeds the 1 GiB size limit")
+
+        with tempfile.TemporaryDirectory(prefix="ndpi-profiles-") as temp:
+            root = Path(temp)
+            executable = root / ("viewer.exe" if viewers else "setup.exe")
+            try:
+                with archive.open(entry) as source, executable.open("wb") as target:
+                    shutil.copyfileobj(source, target)
+            except (RuntimeError, NotImplementedError) as error:
+                raise ValueError(f"Unable to read ZIP executable: {error}") from error
+            if viewers:
+                yield executable
+                return
+
+            destination = root / "extracted"
+            destination.mkdir()
+            print("Executing setup from ZIP with /extract", file=sys.stderr)
+            environment = os.environ.copy()
+            environment["__COMPAT_LAYER"] = "RunAsInvoker"
+            try:
+                result = subprocess.run(
+                    [str(executable), "/extract", str(destination)],
+                    cwd=root, env=environment, capture_output=True, text=True,
+                    errors="replace", timeout=300,
+                )
+            except subprocess.TimeoutExpired as error:
+                raise ValueError("Setup extraction timed out after 300 seconds") from error
+            if result.returncode:
+                details = (result.stderr or result.stdout).strip()
+                raise ValueError(f"Setup extraction failed with exit code {result.returncode}: {details}")
+            extracted = [path for path in destination.rglob("*")
+                         if path.is_file() and path.name.lower() == "ndpview2.exe"
+                         and is_x64_pe(path)]
+            if len(extracted) != 1:
+                raise ValueError("Setup did not extract exactly one x64 NDPView2.exe")
+            yield extracted[0]
 
 
 def pe_sections(data):
@@ -152,12 +233,17 @@ def extract(exe_path, output_dir):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("exe", type=Path, help="path to the NDP.view2 executable")
+    parser.add_argument("input", type=Path, help="NDP.view2 executable or setup ZIP")
     parser.add_argument("output_dir", type=Path, help="directory for extracted ICC profiles")
+    parser.add_argument(
+        "--allow-setup-execution", action="store_true",
+        help="allow executing a ZIP's setup program with /extract (trusted ZIPs only)",
+    )
     args = parser.parse_args()
     try:
-        return extract(args.exe, args.output_dir)
-    except (OSError, ValueError, struct.error) as error:
+        with executable_from_input(args.input, args.allow_setup_execution) as executable:
+            return extract(executable, args.output_dir)
+    except (OSError, ValueError, struct.error, zipfile.BadZipFile) as error:
         parser.exit(1, f"Error: {error}\n")
 
 

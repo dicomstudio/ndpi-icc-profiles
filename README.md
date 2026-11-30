@@ -21,9 +21,24 @@ Extract the built-in profiles directly from a viewer executable instead:
 poetry run extract-icc-profiles2 "C:\Program Files\Hamamatsu\NDP.view\NDPView2.exe" .\profiles
 ```
 
+Alternatively, pass a ZIP containing `NDPView2.exe`, or the NDP.view setup ZIP:
+
+```powershell
+poetry run extract-icc-profiles2 ".\NDP.view 2.10.0 RUO Setup.zip" .\profiles --allow-setup-execution
+```
+
+For a setup ZIP, the flag explicitly allows the ZIP's executable to run with
+`/extract` in a temporary directory on Windows, with `RunAsInvoker` to avoid
+requesting elevation. **Only use it with a trusted ZIP:** the setup is
+executable code and can perform other actions. The extractor does not install
+the application. When setup supplies both architectures, it selects the x64
+viewer. A ZIP containing `NDPView2.exe`
+directly does not require the flag and does not execute it. The ZIP must contain
+exactly one matching viewer or, if absent, exactly one setup executable.
+
 This reconstructs ICC profiles from the x64 stack-byte initialization code
 observed in NDP.view2 2.10.0.18; other versions or builds may use a different
-layout and are not guaranteed to work. It does not execute the program.
+layout and are not guaranteed to work. It does not execute the viewer.
 That version contains eight such profiles; profiles generated only at runtime
 are not extracted.
 The output directory is created if needed, and existing profile files with
