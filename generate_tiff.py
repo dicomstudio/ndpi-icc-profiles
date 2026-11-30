@@ -55,6 +55,22 @@ def _rgb_tile_data(width, height, tile_width, tile_length, tile_index, tiles_acr
     return tile
 
 
+def _rgb_block_tile_data(
+    width, height, tile_width, tile_length, tile_index, tiles_across, colors
+):
+    tile = bytearray(tile_width * tile_length * 3)
+    x_start = tile_index % tiles_across * tile_width
+    y_start = tile_index // tiles_across * tile_length
+    blocks_across = (width + 7) // 8
+    for y in range(min(tile_length, height - y_start)):
+        for x in range(min(tile_width, width - x_start)):
+            index = ((y_start + y) // 8) * blocks_across + (x_start + x) // 8
+            color_offset = index % (len(colors) // 3) * 3
+            offset = (y * tile_width + x) * 3
+            tile[offset:offset + 3] = colors[color_offset:color_offset + 3]
+    return tile
+
+
 @contextmanager
 def _allow_generated_image_size(size):
     from PIL import Image
@@ -191,6 +207,11 @@ def main():
         help="write a row-major color ramp through RGB values from black to white",
     )
     parser.add_argument(
+        "--block-rgb",
+        action="store_true",
+        help="write JPEG-round-trippable 8x8 RGB blocks (uncompressed tiled output only)",
+    )
+    parser.add_argument(
         "--grayscale",
         action="store_true",
         help="write a single-sample black grayscale image",
@@ -205,6 +226,11 @@ def main():
         parser.error("--bit-depth 16 currently supports only black, uncompressed output")
     if args.rgb and args.round_trippable_rgb:
         parser.error("--rgb cannot be combined with --round-trippable-rgb")
+    if args.block_rgb and (
+        args.tile is None or args.rgb or args.round_trippable_rgb
+        or args.jpeg or args.grayscale or args.bit_depth != 8
+    ):
+        parser.error("--block-rgb requires 8-bit RGB uncompressed tiled output")
     if args.grayscale and (args.rgb or args.round_trippable_rgb):
         parser.error("--grayscale cannot be combined with RGB options")
     jpeg = args.jpeg or args.round_trippable_rgb
@@ -220,6 +246,17 @@ def main():
     pixel_bytes = width * height * samples_per_pixel * bytes_per_sample
     if width > 0xFFFFFFFF or height > 0xFFFFFFFF or pixel_offset + pixel_bytes > 0xFFFFFFFF:
         parser.error("image is too large for Classic TIFF")
+
+    block_colors = None
+    if args.block_rgb:
+        if width > 65500 or height > 65500:
+            parser.error("JPEG probe dimensions must not exceed 65500 pixels")
+        if ((width + 7) // 8) * ((height + 7) // 8) < 6:
+            parser.error("image must contain at least six 8x8 blocks for the JPEG probe")
+        restart = {"restart_marker_rows": 1} if height > 40 else {"restart_marker_blocks": 1}
+        block_colors = _find_round_trippable_rgb_tuples((width, height), restart)
+        if not block_colors:
+            parser.error("Pillow found no round-trippable RGB tuples for this image size")
 
     jpeg_data = None
     round_trippable_color_count = None
@@ -364,12 +401,18 @@ def main():
                 output.write(struct.pack(f"<{amount}I", *sizes))
         if jpeg_data is not None:
             output.write(jpeg_data)
-        elif args.rgb:
+        elif args.rgb or args.block_rgb:
             if tiled:
                 for tile_index in range(tile_count):
-                    output.write(_rgb_tile_data(
-                        width, height, tile_width, tile_length, tile_index, tiles_across
-                    ))
+                    if args.block_rgb:
+                        output.write(_rgb_block_tile_data(
+                            width, height, tile_width, tile_length, tile_index,
+                            tiles_across, block_colors,
+                        ))
+                    else:
+                        output.write(_rgb_tile_data(
+                            width, height, tile_width, tile_length, tile_index, tiles_across
+                        ))
                     if tile_index < tile_count - 1 and tile_padding:
                         output.write(b"\0")
             else:

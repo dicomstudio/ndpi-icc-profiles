@@ -67,7 +67,9 @@ def block_center_rmse_percentage(
     return 100 * math.sqrt(squared_error / (3 * count)) / 255, count
 
 
-def compare(profile_path: Path, reference_path: Path, exported_path: Path) -> None:
+def compare(
+    profile_path: Path, reference_path: Path, exported_path: Path
+) -> Tuple[float, Optional[float], int]:
     reference = open_rgb_tiff(reference_path)
     exported = open_rgb_tiff(exported_path)
     transform = ImageCms.buildTransform(
@@ -97,6 +99,7 @@ def compare(profile_path: Path, reference_path: Path, exported_path: Path) -> No
         print("Solid 8x8 block-center RMSE: unavailable (no qualifying blocks)")
     else:
         print(f"Solid 8x8 block-center RMSE ({count} samples): {block_rmse:.6f}%")
+    return full_rmse, block_rmse, count
 
 
 def main() -> None:

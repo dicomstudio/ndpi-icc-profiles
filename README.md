@@ -155,6 +155,11 @@ those tuples across the MCU grid. It verifies the final JPEG pixels before
 writing the TIFF.
 The uncompressed mode uses only the Python standard library.
 
+For an uncompressed tiled image with the same solid 8x8 RGB blocks as
+`--round-trippable-rgb`, use `--tile 256,256 --block-rgb`. This uses Pillow's
+JPEG probe to select colors, but writes uncompressed tiles. It is intended for
+controlled comparisons with JPEG and JPEG XR.
+
 ### Set a TIFF tag
 
 The local `tiff-set-tag.py` script sets existing scalar integer tags in
@@ -276,3 +281,59 @@ interpolation; it includes differences caused by the viewer's rendering.
 For the synthetic test image with solid 8x8 color blocks, it also reports RMSE
 at corresponding block centers, excluding non-solid blocks. This sampled
 metric does not measure the error of the complete image.
+
+## Measure the ICC profile matrix
+
+Edit `MODELS`, `CAPTURE_MODES`, and `COMPRESSIONS` near the top of
+`generate_data_matrix.py` to configure the Cartesian product, or replace
+`MATRIX` with explicit `(model, capture_mode, compression)` tuples. `None`
+means the CaptureMode tag is absent. Defaults cover `NONE` and the five
+device models, absent/0/17 capture modes, and JPEG/JPEG XR NDPI compression.
+These are test inputs, not claims about supported scanner configurations.
+
+Run the three stages separately from the project directory:
+
+```powershell
+poetry run python .\generate_data_matrix.py generate
+poetry run python .\generate_data_matrix.py export
+poetry run python .\generate_data_matrix.py analyze --profiles .\out
+```
+
+Generation writes `data\manifest.json` and one `source.tiff` and `slide.ndpi`
+per case. Both compression paths use the same JPEG-round-trippable RGB
+blocks; the JPEG XR path starts from uncompressed tiles. Generation can be
+rerun with the same matrix and size to resume; it refuses a different matrix
+or size in an existing data directory. Use `--data-dir` on each stage to
+choose another directory, and `generate --size X,Y` to change dimensions.
+Do not modify generated files between stages.
+
+Export requires a working Windows NDP.view2 installation and an
+`ndpview-driver` supporting `--allow-partial-info` on PATH. First it runs
+`--info --controls --allow-partial-info` for every case and saves the JSON
+as `info-controls.json`. The driver's controls inspection clicks Reset.
+Then it requests `--colour_profile true`, TIFF format and viewer exit, one
+case at a time, only where the JSON reports `"Colour profile": true`. Cases
+reporting false or null (disabled) are not exported. Completed inspections
+and TIFF exports are checked and skipped on rerun. On failure or interruption,
+rerun the same export command; an incomplete temporary export is discarded
+before that case is retried. See each case's `commands.txt` for errors.
+The default per-operation timeout is 180 seconds; change it with
+`export --timeout SECONDS`. A timed-out driver may leave the viewer open;
+close it before resuming.
+
+To run a driver checkout without installing it, use
+`export --driver path\to\ndpview_driver.py --driver-python path\to\python.exe`.
+That Python interpreter must have the driver's dependencies installed.
+
+Analysis requires every inspection and every eligible TIFF export, and writes
+`TABLE.md` in the current directory. False and disabled cases are reported as
+unavailable. It refuses to overwrite a table without `--force`; `--table`
+selects another output path. Candidate `.icc` files are read from the
+specified directory, and every candidate below **0.05%** solid-block-center
+RMSE is listed. Comparison errors are reported and make the command fail.
+Multiple profiles can have indistinguishable transforms, so a match is
+evidence for the tested colors, not proof of a unique profile. No match can
+also mean the viewer transform or candidate set differs from the assumptions.
+Inspect the per-profile comparison files, particularly detected bounds, scale,
+sample counts and full-image RMSE. The sampled threshold alone does not measure
+the whole image.
