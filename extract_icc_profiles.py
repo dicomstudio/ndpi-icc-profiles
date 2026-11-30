@@ -6,6 +6,7 @@ import mmap
 import re
 import struct
 import sys
+from pathlib import Path
 
 import iccdev  # pip install iccdev
 
@@ -121,6 +122,7 @@ def profile_filename(data, identifier=None, digest=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("dmp", help="path to the DMP file")
+    ap.add_argument("output_dir", type=Path, help="directory for extracted ICC profiles")
     args = ap.parse_args()
 
     profiles = {}
@@ -128,6 +130,7 @@ def main():
     written = 0
     with open(args.dmp, "rb") as f:
         with mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as buf:
+            args.output_dir.mkdir(parents=True, exist_ok=True)
             file_size = len(buf)
             pos = buf.find(b"acsp")
             while pos != -1:
@@ -163,7 +166,7 @@ def main():
                             if name not in used_names:
                                 used_names[name] = digest
                                 names.add(name)
-                                with open(name, "wb") as out:
+                                with (args.output_dir / name).open("wb") as out:
                                     out.write(data)
                                 written += 1
                                 print(

@@ -1,7 +1,16 @@
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import os
+from pathlib import Path
 import struct
+import tempfile
 import unittest
+from unittest.mock import patch
+
+import iccdev
 
 from extract_icc_profiles import (
+    main,
     profile_description,
     profile_filename,
     profile_identifier,
@@ -63,6 +72,51 @@ class ProfileNamingTests(unittest.TestCase):
 
         self.assertEqual(profile_identifier(dump, 200), "C13210_MI_00")
         self.assertIsNone(profile_identifier(dump, 199))
+
+
+class ExtractionTests(unittest.TestCase):
+    def test_extracts_profiles_into_created_target_directory(self):
+        profile = bytearray(make_profile("Example"))
+        struct.pack_into(">I", profile, 0, len(profile))
+        profile[8] = 4
+        profile[12:16] = b"mntr"
+        profile[36:40] = b"acsp"
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dump = root / "input.dmp"
+            dump.write_bytes(profile + profile)
+            target = root / "nested" / "profiles"
+            original_cwd = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch("sys.argv", ["extract-icc-profiles", str(dump), str(target)]):
+                    with patch("iccdev.validate_profile") as validate_profile:
+                        validate_profile.return_value.status = iccdev.ValidationStatus.OK
+                        with redirect_stdout(io.StringIO()):
+                            self.assertEqual(main(), 0)
+                self.assertEqual((target / "Example.icc").read_bytes(), bytes(profile))
+                self.assertFalse((root / "Example.icc").exists())
+                validate_profile.assert_called_once()
+            finally:
+                os.chdir(original_cwd)
+
+    def test_requires_output_directory_and_reports_no_profiles(self):
+        with patch("sys.argv", ["extract-icc-profiles", "input.dmp"]):
+            with redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as raised:
+                    main()
+            self.assertEqual(raised.exception.code, 2)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dump = root / "input.dmp"
+            dump.write_bytes(b"no profiles")
+            target = root / "profiles"
+            target.mkdir()
+            with patch("sys.argv", ["extract-icc-profiles", str(dump), str(target)]):
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 1)
+            self.assertEqual(list(target.iterdir()), [])
 
 
 if __name__ == "__main__":

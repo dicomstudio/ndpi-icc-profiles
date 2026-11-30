@@ -4,7 +4,7 @@ Extract ICC profiles from a user-mode minidump:
 
 ```sh
 poetry install
-poetry run dump_icc_extract path/to/file.dmp
+poetry run extract-icc-profiles path\to\file.dmp path\to\profiles
 ```
 
 Profiles with an NDP.view identifier are written using that name, such as
@@ -12,6 +12,8 @@ Profiles with an NDP.view identifier are written using that name, such as
 generic profiles such as sRGB profiles are included too. Identical profile data
 associated with multiple identifiers is written under each identifier. The
 command exits with a nonzero status if no profiles are extracted.
+The output directory is created if needed; existing files with the same names
+are overwritten.
 
 ## Build a data-only wheel
 
